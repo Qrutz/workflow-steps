@@ -880,6 +880,12 @@ async function route(t: string) { switch (t) { case "a": await ship(1); return 1
     check("a plain guard and a throw that a catch takes are still not drawn as Fail", !g.nodes.some((n) => n.subtype === "fail"), toMermaid(g));
     const after = one(`if (input.a) { await charge(1); throw new Error("stop"); } await ship(1);`);
     check("b-50 a throw after steps in an arm is a Fail end", after.edges.some((e) => after.nodes.find((n) => n.id === e.from)?.name === "charge" && after.nodes.find((n) => n.id === e.to)?.subtype === "fail"), toMermaid(after)); }
+  { const h = `async function attempt(n: number) { try { await charge(n); await ship(n); } catch { await refund(n); return "failed"; } return "ok"; }`;
+    const w = one(`const r = await attempt(1); await notify(1);`, h);
+    const e = (a: string, b: string) => w.edges.some((x) => w.nodes.find((n) => n.id === x.from)?.name === a && w.nodes.find((n) => n.id === x.to)?.name === b);
+    check("b-21 a return in a helper's catch leads on to what follows the helper", e("refund", "notify") && e("ship", "notify") && orphans(w).length === 0, toMermaid(w));
+    const l = one(`for (const x of input.items) { try { await charge(x); await ship(x); } catch { await refund(x); break; } } await notify(1);`);
+    check("c-17 a break in a catch leads to what follows the loop", l.edges.some((x) => l.nodes.find((n) => n.id === x.from)?.subtype === "break" && l.nodes.find((n) => n.id === x.to)?.name === "notify") && orphans(l).length === 0, toMermaid(l)); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);

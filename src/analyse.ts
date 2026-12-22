@@ -2456,6 +2456,9 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (st.catchClause?.variableDeclaration) bindLocal(st.catchClause.variableDeclaration.name, catchScope);
       const onStop = !!st.catchClause && catchesOnlyCancellation(st.catchClause);
       const c = walkBlock(st.catchClause?.block.statements ?? [], { ...ctx, scope: catchScope, inCatch: onStop });
+      // How the catch leaves: a return in a helper leaves the helper; a break or continue says so with its own end.
+      if (c.ends && c.endsBy === "return" && ctx.inHelper) c.soft = "fn";
+      if (c.ends && (c.endsBy === "break" || c.endsBy === "continue") && !ctx.inSwitch && c.items.length > 0) { const l = c.items[c.items.length - 1]!; if (!(l.t === "node" && l.node.kind === "end")) c.items.push(endNode(c.endsBy, locOf(st.catchClause!.block))); }
       const f = st.finallyBlock ? walkBlock(st.finallyBlock.statements, { ...ctx, scope: newScope(ctx.scope), inCatch: false }) : { items: [], ends: false };
       // What the guarded steps do when they are done: go on, or leave (`break`, `return`).
       // A body whose last step already ends the run (continue-as-new, an End) needs no second end.
@@ -2814,7 +2817,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const seen = new Set<string>();
     const connect = (from: Port[], to: Port[], kind: Edge["kind"] = "flow") => {
       for (const f of from) for (const t of to) {
-        if (f.node.startsWith(LANE)) { lanes[Number(f.node.slice(LANE.length))]!.after.push(t); continue; }
+        if (f.node.startsWith(LANE)) { const [k, n] = f.node.slice(LANE.length).split(":"); lanes[Number(n)]!.after[k as "e" | "r" | "b" | "s"].push(t); continue; }
         const id = `${f.node}->${t.node}${f.arm ? `:${f.arm}` : ""}`;
         if (seen.has(id)) continue;
         seen.add(id);
@@ -2822,7 +2825,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       }
     };
     /** `after`: what follows the try, for a catch that carries on instead of rethrowing. */
-    const lanes: Array<{ c: RDraft; body: Seq; parent?: string; of: string; after: Port[] }> = [];
+    const lanes: Array<{ c: RDraft; body: Seq; parent?: string; of: string; /** What each way out of the lane leads to: falling off its end, leaving the helper, break, continue. */ after: { e: Port[]; r: Port[]; b: Port[]; s: Port[] } }> = [];
+    const layLane = (lane: (typeof lanes)[number], id: string) => { const b = laySeq(lane.body, id); connect(b.exits, lane.after.e); connect(b.returns, lane.after.r); connect(b.breaks, lane.after.b); connect(b.skips, lane.after.s); };
     const LANE = "\u0000lane";
     /** Where named steps are counted: the workflow, or the handler being laid out. */
     let named = name;
@@ -2936,9 +2940,13 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const id = take(`${parent ?? name}/try`);
       addRegion(it.c, id, parent, true);
       const b = laySeq(it.body, id);
-      lanes.push({ c: it.lane.c, body: it.lane.body, ...(parent ? { parent } : {}), of: id, after: [] });
+      lanes.push({ c: it.lane.c, body: it.lane.body, ...(parent ? { parent } : {}), of: id, after: { e: [], r: [], b: [], s: [] } });
       // A catch that does not rethrow hands on to whatever follows the try: a stand-in port, wired when the lane is laid.
-      return it.lane.body.ends ? b : { ...b, exits: [...b.exits, { node: `${LANE}${lanes.length - 1}` }] };
+      // The same for a catch that returns from a helper, breaks or continues: it leads where that leads.
+      const o = leavesBy(it.lane.body);
+      const loopEnds = draftsOf(it.lane.body.items).filter((d) => d.kind === "end").map((d) => d.subtype);
+      const port = (k: string): Port[] => [{ node: `${LANE}${k}:${lanes.length - 1}` }];
+      return { ...b, exits: it.lane.body.ends ? b.exits : [...b.exits, ...port("e")], returns: o.fn ? [...b.returns, ...port("r")] : b.returns, breaks: loopEnds.includes("break") ? [...b.breaks, ...port("b")] : b.breaks, skips: loopEnds.includes("continue") ? [...b.skips, ...port("s")] : b.skips };
     }
 
     function laySeq(s: Seq, parent?: string): Box {
@@ -2988,7 +2996,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const lane = lanes[i]!;
       const id = take(`${lane.parent ?? name}/compensation`);
       addRegion({ ...lane.c, of: lane.of }, id, lane.parent, true);
-      connect(laySeq(lane.body, id).exits, lane.after);
+      layLane(lane, id);
     }
     // Handlers: listed beside the flow; a body that holds steps is its own region.
     const outHandlers: Handler[] = [];
@@ -3009,7 +3017,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
           const lane = lanes[i]!;
           const lid = take(`${lane.parent ?? rid}/compensation`);
           addRegion({ ...lane.c, of: lane.of }, lid, lane.parent ?? rid, true);
-          connect(laySeq(lane.body, lid).exits, lane.after);
+          layLane(lane, lid);
         }
         named = name;
         entry.region = rid;
