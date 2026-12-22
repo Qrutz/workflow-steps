@@ -675,7 +675,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (depth > 12) return null;
     e = unwrapExpr(e);
     if (ts.isObjectLiteralExpression(e)) return { obj: e, scope };
-    if (ts.isIdentifier(e)) { const b = lookup(e.text, scope); return b?.k === "const" && !(b.expr as { __synthetic?: boolean }).__synthetic ? objectOf(b.expr, b.scope, depth + 1) : null; }
+    if (ts.isIdentifier(e)) { const b = lookup(e.text, scope); return b?.k === "const" && (!(b.expr as { __synthetic?: boolean }).__synthetic || ts.isPropertyAccessExpression(b.expr)) ? objectOf(b.expr, b.scope, depth + 1) : null; }
     if (ts.isPropertyAccessExpression(e)) {
       const o = objectOf(e.expression, scope, depth + 1);
       const p = o ? memberExpr(o.obj, e.name.text) : null;
@@ -700,7 +700,15 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   }
   function memberChain(o: { obj: ts.ObjectLiteralExpression; scope: Scope }, key: string, depth: number): Chain | null {
     const m = memberExpr(o.obj, key);
-    if (!m) return null;
+    if (!m) {
+      // `{ ...acts }`: a member that is not written out comes from what is spread in, the last spread first.
+      for (const p of [...o.obj.properties].reverse()) {
+        if (!ts.isSpreadAssignment(p)) continue;
+        const c = classifyValue(chainOf(memberOf(p.expression, key), o.scope, depth + 1), o.scope);
+        if (c && c.root.t !== "local") return c;
+      }
+      return null;
+    }
     if (ts.isMethodDeclaration(m)) return m.body ? { root: { t: "fn", ref: { fn: m, scope: o.scope, name: key } }, segs: [] } : null;
     const u = unwrapExpr(m);
     if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) return { root: { t: "fn", ref: { fn: u, scope: o.scope, name: key } }, segs: [] };
@@ -1797,7 +1805,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (r.t === "local") {
       if (ts.isIdentifier(callee)) { why = `"${callee.text}" is a function passed in or chosen at run time`; if (r.param && !ctx.inHelper) ctx.wf.higherOrder = true; }
       else if (ts.isElementAccessExpression(callee)) why = `the function is taken from "${clip(text(callee.expression), 30)}" at run time`;
-      else if (mname && !BUILTIN_METHODS.has(mname) && r.param && chain.segs.length === 1 && ctx.inHelper && how === true) why = `"${clip(text(callee), 40)}" is a method of a value passed in`;
+      else if (mname && !BUILTIN_METHODS.has(mname) && r.param && chain.segs.length >= 1 && ctx.inHelper && how === true) why = `"${clip(text(callee), 40)}" is a method of a value passed in`;
     } else if (r.t === "ext" && r.module !== null && !isTemporalModule(r.module) && (how === true || (how === "ret" && !!ctx.promised)) && !hasCb && !(mname && /^(then|catch|finally)$/.test(mname))) why = `it is imported from "${r.module}", which the analyser does not read`;
     else if (r.t === "unresolved") why = `the import "${r.spec}" could not be resolved`;
     else if (r.t === "instance" || r.t === "class") why = hasCb || (mname && BUILTIN_METHODS.has(mname)) ? null : `"${clip(text(callee), 40)}" is a class member that could not be followed`;

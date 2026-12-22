@@ -886,6 +886,16 @@ async function route(t: string) { switch (t) { case "a": await ship(1); return 1
     check("b-21 a return in a helper's catch leads on to what follows the helper", e("refund", "notify") && e("ship", "notify") && orphans(w).length === 0, toMermaid(w));
     const l = one(`for (const x of input.items) { try { await charge(x); await ship(x); } catch { await refund(x); break; } } await notify(1);`);
     check("c-17 a break in a catch leads to what follows the loop", l.edges.some((x) => l.nodes.find((n) => n.id === x.from)?.subtype === "break" && l.nodes.find((n) => n.id === x.to)?.name === "notify") && orphans(l).length === 0, toMermaid(l)); }
+  { const h = `type A = { charge(n: number): Promise<void>; ship(n: number): Promise<void> };
+async function viaMember(p: { acts: A }) { await p.acts.charge(1); }
+async function viaLocal(p: { acts: A; n: number }) { const { acts, n } = p; await acts.ship(n); }
+async function viaPattern({ acts }: { acts: A }) { await acts.charge(2); }
+async function mid(acts: A) { await viaMember({ acts }); await viaLocal({ acts, n: 1 }); await viaPattern({ acts }); }
+async function lost(ctx: { deps: { acts: A } }) { await ctx.deps.acts.charge(3); }`;
+    const w = one(`await mid({ charge, ship }); await mid({ ...{ charge, ship } });`, h);
+    check("c-6 activities handed on inside parameter objects are followed: member, destructured local, destructured parameter, spread", steps(w).map((n) => n.name).join(",") === "charge,ship,charge,charge,ship,charge", steps(w).map((n) => n.name));
+    const u = one(`await lost(input as any);`, h);
+    check("c-6 an awaited call on a member of a parameter that cannot be traced is unknown", u.nodes.some((n) => n.unknown?.code === "opaque-call"), u.nodes.map((n) => n.label)); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);
