@@ -107,6 +107,7 @@ export async function serveMcp(input: Readable, io: Io): Promise<number> {
 }
 
 export async function runMcp(argv: string[], io: Io): Promise<number> {
-  if (argv.length > 0) throw new UsageError(`mcp takes no arguments, got ${argv[0]}`);
+  const first = argv[0];
+  if (first !== undefined) throw new UsageError(first.startsWith("-") ? `unknown option ${first.split("=")[0]} for mcp: it takes no options` : `unexpected argument ${first}: mcp takes no arguments`);
   return serveMcp(process.stdin, io);
 }
