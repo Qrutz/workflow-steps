@@ -139,11 +139,13 @@ const flags = (name: string, values: unknown) => ((values as string[] | undefine
 const one = (name: string, value: unknown) => (typeof value === "string" ? [`--${name}`, value] : []);
 const sourceArgv = (a: Args) => [...(a.paths as string[]), ...flags("workflow", a.workflow), ...one("project", a.project), ...one("config", a.config)];
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 function summary(ir: StepsIR): string {
   if (ir.workflows.length === 0) return "No workflows found. A workflow is an exported async function with at least one step.";
   const counts = check(ir).workflows;
-  const lines = ir.workflows.map((wf, i) => `- ${wf.name}: ${counts[i]!.steps} steps, ${counts[i]!.unknown.length} unknown (${wf.loc.file}:${wf.loc.line})`);
-  return `${ir.workflows.length} workflow${ir.workflows.length === 1 ? "" : "s"}:\n${lines.join("\n")}`;
+  const lines = ir.workflows.map((wf, i) => `- ${wf.name}: ${plural(counts[i]!.steps, "step")}, ${counts[i]!.unknown.length} unknown (${wf.loc.file}:${wf.loc.line})`);
+  return `${plural(ir.workflows.length, "workflow")}:\n${lines.join("\n")}`;
 }
 
 async function analyse(a: Args, cwd: string): Promise<ToolResult> {
