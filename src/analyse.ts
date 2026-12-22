@@ -113,7 +113,9 @@ type Item =
   | { t: "frame"; body: Seq }
   | { t: "group"; c: RDraft; body: Seq; infinite?: boolean }
   | { t: "fork"; c: RDraft; arms: Seq[] }
-  | { t: "try"; c: RDraft; body: Seq; lane: { c: RDraft; body: Seq } };
+  | { t: "try"; c: RDraft; body: Seq; lane: { c: RDraft; body: Seq } }
+  /** A try with a finally: every way out of `body` (falling off, return, break, continue) passes through `lane`, the finally frame. */
+  | { t: "fin"; c: RDraft; body: Seq; lane: { c: RDraft; body: Seq } };
 
 interface Seq { items: Item[]; ends: boolean; endsBy?: "return" | "throw" | "break" | "continue"; /** Ends by leaving an inlined function (`fn`) or a switch, not the run or a loop. */ soft?: "fn" | "switch" }
 interface Arm { id: string; label: string; seq: Seq; key: string }
@@ -1466,7 +1468,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         k.node.sites = [...(k.node.sites ?? []), ...d.node.sites];
       }
       if (k.t === "branch" && d.t === "branch") k.arms.forEach((a, j) => { if (d.arms[j]) absorbSites(a.seq, d.arms[j]!.seq); });
-      if ((k.t === "group" || k.t === "try" || k.t === "frame") && (d.t === "group" || d.t === "try" || d.t === "frame")) absorbSites(k.body, d.body);
+      if ((k.t === "group" || k.t === "try" || k.t === "frame" || k.t === "fin") && (d.t === "group" || d.t === "try" || d.t === "frame" || d.t === "fin")) absorbSites(k.body, d.body);
       if (k.t === "fork" && d.t === "fork") k.arms.forEach((a, j) => { if (d.arms[j]) absorbSites(a, d.arms[j]!); });
     });
   }
@@ -1532,7 +1534,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         }
         if (it.t === "branch") for (const a of it.arms) impure(a.seq);
       } else if (it.t === "fork") for (const a of it.arms) impure(a);
-      else { impure(it.body); if (it.t === "try") impure(it.lane.body); }
+      else { impure(it.body); if (it.t === "try" || it.t === "fin") impure(it.lane.body); }
     }
   }
 
@@ -1769,7 +1771,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const within = (q: Seq): Extract<Item, { t: "group" }> | null | true => {
       for (const it of q.items) {
         if (it === target) return true;
-        const subs: Seq[] = it.t === "branch" ? it.arms.map((a) => a.seq) : it.t === "fork" ? it.arms : it.t === "group" || it.t === "frame" ? [it.body] : it.t === "try" ? [it.body, it.lane.body] : [];
+        const subs: Seq[] = it.t === "branch" ? it.arms.map((a) => a.seq) : it.t === "fork" ? it.arms : it.t === "group" || it.t === "frame" ? [it.body] : it.t === "try" || it.t === "fin" ? [it.body, it.lane.body] : [];
         for (const sub of subs) {
           const r = within(sub);
           if (r === true) return it.t === "group" && it.c.kind === "loop" ? it : true;
@@ -2090,7 +2092,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   function leaves(items: Item[], soft: "fn" | "switch"): boolean {
     const inSeq = (q: Seq): boolean => q.soft === soft || leaves(q.items, soft);
     return items.some((it) => it.t === "branch" ? !(soft === "switch" && it.sw) && it.arms.some((a) => inSeq(a.seq))
-      : it.t === "fork" ? it.arms.some(inSeq) : it.t === "group" ? inSeq(it.body) : it.t === "try" ? inSeq(it.body) || inSeq(it.lane.body) : false);
+      : it.t === "fork" ? it.arms.some(inSeq) : it.t === "group" ? inSeq(it.body) : it.t === "try" || it.t === "fin" ? inSeq(it.body) || inSeq(it.lane.body) : false);
   }
   /** The steps of an inlined body, looking through its frame. */
   const flat = (items: Item[]): Item[] => items.length === 1 && items[0]!.t === "frame" ? items[0]!.body.items : items;
@@ -2295,6 +2297,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
 
     if (ts.isTryStatement(st)) {
+      const from = items.length;
       const t = walkBlock(st.tryBlock.statements, { ...ctx, scope: newScope(ctx.scope) });
       const catchScope = newScope(ctx.scope);
       if (st.catchClause?.variableDeclaration) bindLocal(st.catchClause.variableDeclaration.name, catchScope);
@@ -2302,11 +2305,18 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const c = walkBlock(st.catchClause?.block.statements ?? [], { ...ctx, scope: catchScope, inCatch: onStop });
       const f = st.finallyBlock ? walkBlock(st.finallyBlock.statements, { ...ctx, scope: newScope(ctx.scope), inCatch: false }) : { items: [], ends: false };
       // What the guarded steps do when they are done: go on, or leave (`break`, `return`).
-      const tail: Seq = t.ends && t.endsBy !== "throw" && c.items.length > 0 ? armSeq({ items: [], ends: true, endsBy: t.endsBy }, locOf(st.tryBlock), ctx) : { items: [], ends: false };
+      // A body whose last step already ends the run (continue-as-new, an End) needs no second end.
+      const lastT = t.items[t.items.length - 1];
+      const closed = !!lastT && lastT.t === "node" && (!!lastT.terminal || lastT.node.kind === "end");
+      const tail: Seq = t.ends && t.endsBy !== "throw" && c.items.length > 0 ? (closed ? { items: [], ends: true, endsBy: t.endsBy } : armSeq({ items: [], ends: true, endsBy: t.endsBy }, locOf(st.tryBlock), ctx)) : { items: [], ends: false };
       if (c.items.length > 0) items.push(...errorPath({ items: t.items, ends: false }, c, onStop, locOf(st.tryBlock), locOf(st.catchClause!), st.catchClause ? text(st.catchClause) : "", tail));
       else items.push(...t.items);
-      // A finally block runs on every way out, failure included: framed so that is said.
-      if (f.items.length > 0) items.push(finallyGroup(f.items, locOf(st.finallyBlock!)));
+      // A finally block runs on every way out, failure included: framed so that is said, and every exit of the try passes through it.
+      if (f.items.length > 0) {
+        const fg = finallyGroup(f.items, locOf(st.finallyBlock!)) as Extract<Item, { t: "group" }>;
+        const guarded = items.splice(from);
+        items.push({ t: "fin", c: fg.c, body: { items: guarded, ends: false }, lane: { c: fg.c, body: fg.body } });
+      }
       return t.ends && !c.items.length ? { ends: true, endsBy: t.endsBy } : { ends: false };
     }
 
@@ -2646,7 +2656,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
 
     /** `returns`: ports that leave the inlined function they are in. `swb`: ports that leave the enclosing switch. */
-    interface Box { any: boolean; entries: Port[]; exits: Port[]; breaks: Port[]; returns: Port[]; swb: Port[] }
+    interface Box { any: boolean; entries: Port[]; exits: Port[]; breaks: Port[]; returns: Port[]; swb: Port[]; /** `continue` ends, for a finally that they pass through. */ skips: Port[] }
 
     function layItem(it: Item, parent?: string): Box {
       if (it.t === "node") {
@@ -2654,7 +2664,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const isEnd = it.node.kind === "end";
         const isBreak = isEnd && it.node.label === "Exit loop";
         if (it.node.kind === "continue-as-new") connect([{ node: n.id }], [{ node: startId }], "loop-back");
-        return { any: true, entries: [{ node: n.id }], exits: it.terminal || isEnd ? [] : [{ node: n.id }], breaks: isBreak ? [{ node: n.id }] : [], returns: [], swb: [] };
+        return { any: true, entries: [{ node: n.id }], exits: it.terminal || isEnd ? [] : [{ node: n.id }], breaks: isBreak ? [{ node: n.id }] : [], returns: [], swb: [], skips: isEnd && it.node.label === "Skip" ? [{ node: n.id }] : [] };
       }
       if (it.t === "frame") {
         const b = laySeq(it.body, parent);
@@ -2667,6 +2677,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const breaks: Port[] = [];
         const returns: Port[] = [];
         const swb: Port[] = [];
+        const skips: Port[] = [];
         for (const a of it.arms) {
           if (a.seq.items.length > 0) continue;
           const port = { node: n.id, arm: a.id, label: a.label };
@@ -2684,15 +2695,16 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
           exits.push(...b.exits);
           breaks.push(...b.breaks);
           returns.push(...b.returns);
+          skips.push(...b.skips);
           (it.sw ? exits : swb).push(...b.swb);
         }
-        return { any: true, entries: [{ node: n.id }], exits, breaks, returns, swb };
+        return { any: true, entries: [{ node: n.id }], exits, breaks, returns, swb, skips };
       }
       if (it.t === "group") {
         const id = take(`${parent ?? name}/${it.c.kind}`);
         addRegion(it.c, id, parent, true);
         const b = laySeq(it.body, id);
-        if (it.c.kind === "loop") return { ...b, exits: it.infinite ? b.breaks : [...b.exits, ...b.breaks], breaks: [] };
+        if (it.c.kind === "loop") return { ...b, exits: it.infinite ? b.breaks : [...b.exits, ...b.breaks], breaks: [], skips: [] };
         return b;
       }
       if (it.t === "fork") {
@@ -2703,13 +2715,24 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const breaks: Port[] = [];
         const returns: Port[] = [];
         const swb: Port[] = [];
+        const skips: Port[] = [];
         it.arms.forEach((a, i) => {
           const rid = `${id}:${i + 1}`;
           addRegion({ kind: "arm", label: `branch ${i + 1}`, detail: "", loc: it.c.loc, of: id }, rid, id, true);
           const b = laySeq(a, rid);
-          entries.push(...b.entries); exits.push(...b.exits); breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb);
+          entries.push(...b.entries); exits.push(...b.exits); breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb); skips.push(...b.skips);
         });
-        return { any: true, entries, exits, breaks, returns, swb };
+        return { any: true, entries, exits, breaks, returns, swb, skips };
+      }
+      if (it.t === "fin") {
+        const b = laySeq(it.body, parent);
+        const fid = take(`${parent ?? name}/group`);
+        addRegion(it.lane.c, fid, parent, true);
+        const f = laySeq(it.lane.body, fid);
+        connect([...b.exits, ...b.returns, ...b.breaks, ...b.swb, ...b.skips], f.entries);
+        // After the finally, the flow goes wherever the way out it took was going.
+        const on = (ports: Port[]) => (ports.length > 0 ? f.exits : []);
+        return { any: true, entries: b.entries.length > 0 ? b.entries : f.entries, exits: b.exits.length > 0 || !b.any ? f.exits : [], breaks: [...on(b.breaks), ...f.breaks], returns: [...on(b.returns), ...f.returns], swb: [...on(b.swb), ...f.swb], skips: f.skips };
       }
       // try: the guarded steps in place, the compensation as a lane after the flow.
       const id = take(`${parent ?? name}/try`);
@@ -2726,21 +2749,24 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const breaks: Port[] = [];
       const returns: Port[] = [];
       const swb: Port[] = [];
+      const skips: Port[] = [];
       let any = false;
       for (const it of s.items) {
         if (it.t === "node" && it.node.dead) continue;
+        // An End after something that never hands on (an endless loop, arms that all end) is never reached: not drawn.
+        if (it.t === "node" && it.node.kind === "end" && prev && prev.length === 0) continue;
         const b = layItem(it, parent);
         if (!b.any && b.entries.length === 0) continue;
         if (prev) connect(prev, b.entries);
         if (!entries) entries = b.entries;
         prev = b.exits;
-        breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb);
+        breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb); skips.push(...b.skips);
         any = true;
       }
       // A sequence that returns or throws hands nothing on; one that leaves a helper or a switch hands on to what follows that.
       if (s.ends && s.soft === "fn") returns.push(...(prev ?? []));
       if (s.ends && s.soft === "switch") swb.push(...(prev ?? []));
-      return { any, entries: entries ?? [], exits: s.ends ? [] : prev ?? [], breaks, returns, swb };
+      return { any, entries: entries ?? [], exits: s.ends ? [] : prev ?? [], breaks, returns, swb, skips };
     }
 
     const startId = `${name}/start`;
@@ -2856,7 +2882,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         if (it.node.kind === "unknown") t.unknown++; else if (it.node.kind !== "decision" && it.node.kind !== "end") t.real++;
         if (it.t === "branch") for (const a of it.arms) tally(a.seq, t);
       } else if (it.t === "fork") for (const a of it.arms) tally(a, t);
-      else { tally(it.body, t); if (it.t === "try") tally(it.lane.body, t); }
+      else { tally(it.body, t); if (it.t === "try" || it.t === "fin") tally(it.lane.body, t); }
     }
     return t;
   };
