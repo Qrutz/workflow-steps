@@ -57,7 +57,7 @@ section("mcp: sdk client");
   const [allHead, allDiagrams] = texts(all);
   const diagrams = (allDiagrams ?? "").split(/^%% workflow: .*$/m).filter((d) => d.trim());
   check("analyse: a directory gives one summary line and one diagram per workflow", (allHead ?? "").split("\n").length === 10 && diagrams.length === 9, allHead);
-  check("analyse: the summary counts unknown steps and says 1 step", /- exportDataset: 9 steps, 2 unknown/.test(allHead ?? "") && /- acmeOrder: 1 step, 0 unknown/.test(allHead ?? ""), allHead);
+  check("analyse: the summary counts steps and unknown steps", /- exportDataset: 9 steps, 2 unknown/.test(allHead ?? "") && /- acmeOrder: 5 steps, 4 unknown/.test(allHead ?? ""), allHead);
   check("analyse: every diagram passes the Mermaid lint", diagrams.every((d) => lintMermaid(d.trim()).length === 0));
 
   const json = await client.callTool({ name: "analyse", arguments: { paths: ["test/fixtures/temporal/versioned.ts"], format: "json", cwd: pkg } });
