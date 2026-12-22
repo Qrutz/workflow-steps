@@ -121,7 +121,8 @@ function drawWorkflow(wf: Workflow, prefix: string, pad: string, out: string[], 
 
   for (const e of wf.edges) {
     if (!ids.has(e.from) || !ids.has(e.to)) continue;
-    const label = e.kind === "loop-back" ? "next run" : e.label;
+    // A loop-back to the start is continue-as-new; any other one is the next round of a loop.
+    const label = e.kind !== "loop-back" ? e.label : e.id.endsWith("~next") ? (e.label ? `${e.label}, next round` : "next round") : "next run";
     const arrow = e.kind === "loop-back" ? "-.->" : "-->";
     out.push(`${pad}${ids.get(e.from)} ${arrow}${label ? `|"${mermaidText(label)}"|` : ""} ${ids.get(e.to)}`);
   }

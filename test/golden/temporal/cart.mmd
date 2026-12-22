@@ -22,10 +22,12 @@ flowchart TD
   n1 --> n2
   n2 -->|"timed out"| n3
   n2 -->|"received"| n4
+  n4 -.->|"next round"| n4
   n4 --> n5
   n5 -->|"yes"| n6
   n5 -->|"no"| n8
   n6 --> n7
+  n8 -.->|"no, next round"| n2
   n8 -->|"yes"| n9
   n9 --> n10
   n10 --> n11

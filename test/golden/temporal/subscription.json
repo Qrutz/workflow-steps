@@ -732,6 +732,12 @@
           "kind": "flow"
         },
         {
+          "id": "subscription/loop#1/decision#1:yes/end#1->subscription/activity:chargeCustomer#1~next",
+          "from": "subscription/loop#1/decision#1:yes/end#1",
+          "to": "subscription/activity:chargeCustomer#1",
+          "kind": "loop-back"
+        },
+        {
           "id": "subscription/loop#1/race#1:1/timer#1->subscription/loop#1/decision#2",
           "from": "subscription/loop#1/race#1:1/timer#1",
           "to": "subscription/loop#1/decision#2",
@@ -764,6 +770,12 @@
           "from": "subscription/loop#1/decision#2:no/end#1",
           "to": "subscription/activity:sendCancellationEmail#2",
           "kind": "flow"
+        },
+        {
+          "id": "subscription/activity:sendRenewalReminder#1->subscription/activity:chargeCustomer#1~next",
+          "from": "subscription/activity:sendRenewalReminder#1",
+          "to": "subscription/activity:chargeCustomer#1",
+          "kind": "loop-back"
         },
         {
           "id": "subscription/activity:sendRenewalReminder#1->subscription/activity:sendCancellationEmail#2",

@@ -2823,10 +2823,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const take = (base: string): string => { const n = (counts.get(base) ?? 0) + 1; counts.set(base, n); return `${base}#${n}`; };
     type Port = { node: string; arm?: string; label?: string };
     const seen = new Set<string>();
-    const connect = (from: Port[], to: Port[], kind: Edge["kind"] = "flow") => {
+    const connect = (from: Port[], to: Port[], kind: Edge["kind"] = "flow", tag = "") => {
       for (const f of from) for (const t of to) {
         if (f.node.startsWith(LANE)) { const [k, n] = f.node.slice(LANE.length).split(":"); lanes[Number(n)]!.after[k as "e" | "r" | "b" | "s"].push(t); continue; }
-        const id = `${f.node}->${t.node}${f.arm ? `:${f.arm}` : ""}`;
+        const id = `${f.node}->${t.node}${f.arm ? `:${f.arm}` : ""}${tag}`;
         if (seen.has(id)) continue;
         seen.add(id);
         edges.push({ id, from: f.node, to: t.node, ...(f.arm ? { arm: f.arm } : {}), ...(f.label ? { label: f.label } : {}), kind });
@@ -2914,7 +2914,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const id = take(`${parent ?? name}/${it.c.kind}`);
         addRegion(it.c, id, parent, true);
         const b = laySeq(it.body, id);
-        if (it.c.kind === "loop") return { ...b, exits: it.infinite ? b.breaks : [...b.exits, ...b.breaks], breaks: [], skips: [] };
+        if (it.c.kind === "loop") {
+          // The round ends and the next one starts: an edge back to the first step, so the frame reads as a loop.
+          connect([...b.exits, ...b.skips].filter((x) => !x.node.startsWith(LANE)), b.entries, "loop-back", "~next");
+          return { ...b, exits: it.infinite ? b.breaks : [...b.exits, ...b.breaks], breaks: [], skips: [] };
+        }
         return b;
       }
       if (it.t === "fork") {
@@ -3044,7 +3048,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         if (out.length < 2 || new Set(out.map((e) => e.to)).size !== 1) continue;
         const to = out[0]!.to;
         for (const e of edges) if (e.to === n.id) e.to = to;
-        for (let i = edges.length - 1; i >= 0; i--) if (edges[i]!.from === n.id || edges[i]!.from === edges[i]!.to) edges.splice(i, 1);
+        for (let i = edges.length - 1; i >= 0; i--) if (edges[i]!.from === n.id) edges.splice(i, 1);
         for (let i = edges.length - 1; i >= 0; i--) if (edges.findIndex((x) => x.from === edges[i]!.from && x.to === edges[i]!.to && x.label === edges[i]!.label) !== i) edges.splice(i, 1);
         nodes.splice(nodes.indexOf(n), 1);
         for (const list of [body, ...regions.map((r) => r.children)]) { const at = list.indexOf(n.id); if (at >= 0) list.splice(at, 1); }

@@ -117,7 +117,7 @@ export interface Edge {
   /** The arm of `from` this edge leaves by. */
   arm?: string;
   label?: string;
-  /** `loop-back`: continue-as-new returning to the start. Everything else is `flow`. */
+  /** `loop-back`: continue-as-new returning to the start, or the end of a loop round returning to the loop's first step (id ends in `~next`). Everything else is `flow`. */
   kind: "flow" | "loop-back";
 }
 

@@ -246,7 +246,7 @@ section("loops, parallel, race");
 {
   const loop = one(`for (const line of input.lines) { await charge(line); await ship(line); }`);
   check("a loop with steps is one region, never unrolled", region(loop, "loop").length === 1 && region(loop, "loop")[0]!.label === "For each line" && steps(loop).length === 2, loop.regions);
-  check("a loop adds no back edge: the region says it repeats", loop.edges.every((e) => e.kind === "flow") && !loop.edges.some((e) => e.from === steps(loop)[1]!.id && e.to === steps(loop)[0]!.id), loop.edges.map((e) => e.id));
+  check("a loop has one edge back from its last step to its first, marked loop-back", loop.edges.filter((e) => e.kind === "loop-back").length === 1 && loop.edges.some((e) => e.kind === "loop-back" && e.id.endsWith("~next") && e.from === steps(loop)[1]!.id && e.to === steps(loop)[0]!.id) && toMermaid(loop).includes('-.->|"next round"|'), loop.edges.map((e) => e.id));
   const empty = one(`let total = 0; for (const l of input.lines) { total += l.q; } await charge(total);`);
   check("a loop without steps is invisible", empty.regions.length === 0, empty.regions);
   const wh = one(`while (input.left > 0) { await charge(1); }\n  for (;;) { const ok = await condition(() => input.go, "1 day"); if (!ok) break; await ship(1); }`);
@@ -854,7 +854,7 @@ section("field: what real code does");
     } }
   { const w = one(`const undo: Array<() => Promise<void>> = []; try { await charge(1); undo.push(() => refund(1)); await ship(1); undo.push(() => notify(1)); await audit(1); } catch (e) {\n// something broke, roll it all back\nawait rollback(undo); throw e; }`, `async function rollback(list: Array<() => Promise<void>>) { if (list.length > 0) { for (const u of list.reverse()) await u(); } }`);
     const id = (n: string) => w.nodes.find((x) => x.name === n)?.id;
-    check("samples-6 closures run from a list are drawn with no order between them, in a frame that says so", w.regions.some((r) => r.subtype === "registered") && !!id("refund") && !!id("notify") && !w.edges.some((e) => (e.from === id("refund") && e.to === id("notify")) || (e.from === id("notify") && e.to === id("refund"))), toMermaid(w));
+    check("samples-6 closures run from a list are drawn with no order between them, in a frame that says so", w.regions.some((r) => r.subtype === "registered") && !!id("refund") && !!id("notify") && !w.edges.some((e) => e.kind === "flow" && ((e.from === id("refund") && e.to === id("notify")) || (e.from === id("notify") && e.to === id("refund")))), toMermaid(w));
     check("samples-6 a comment on a call does not name a decision inside the helper", !w.nodes.some((n) => n.kind === "decision" && n.labelSource === "comment"), w.nodes.filter((n) => n.kind === "decision").map((n) => n.label)); }
   { const src = (body: string) => `import { memo } from "some-lib";\nimport { proxyActivities } from "@temporalio/workflow";\nconst { lookUp } = proxyActivities<any>({ startToCloseTimeout: "1m" });\nconst tidy = memo((t: string) => t.trim());\nconst fetchIt = memo(async (t: string) => lookUp(t), { name: "fetch" });\nexport async function main(p: string) { ${body} }`;
     const w = analyseSource(src(`const a = await tidy(p); await fetchIt(a);`)).workflows[0]!;

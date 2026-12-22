@@ -579,6 +579,12 @@
           "kind": "flow"
         },
         {
+          "id": "exportDataset/try#1/loop#1/timer#1->exportDataset/activity:getExportStatus#1~next",
+          "from": "exportDataset/try#1/loop#1/timer#1",
+          "to": "exportDataset/activity:getExportStatus#1",
+          "kind": "loop-back"
+        },
+        {
           "id": "exportDataset/compensation#1/decision#1->exportDataset/activity:cancelExport#1:yes",
           "from": "exportDataset/compensation#1/decision#1",
           "to": "exportDataset/activity:cancelExport#1",
