@@ -141,4 +141,4 @@ Not tested:
 - The check step end to end. It depends on `--out --check`, which is built in another part of the CLI.
 - Windows and macOS runners. The scripts are bash and were run on macOS only.
 
-The Mermaid output was parsed and rendered with Mermaid 11 locally, on a light and a dark background. GitHub's renderer is close to that and not identical.
+The Mermaid output was parsed and rendered with Mermaid 12.4 (mermaid-cli 12.2) locally, on a light and a dark background. GitHub's renderer is close to that and not identical.

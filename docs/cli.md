@@ -139,7 +139,7 @@ A pull request comment:
 
 - Line one is `<!-- workflow-steps-diff -->`. It does not render. A bot finds its own comment by it. It is there when nothing changed too.
 - A summary line: how many workflows changed, were added, removed or renamed, and which commits were compared.
-- Per workflow: the sentences as a list, the replay note, and the picture in a fenced `mermaid` block. A picture of more than 40 lines is folded in `<details>`. A new workflow gets its plain diagram, folded.
+- Per workflow: the sentences as a list, the replay note, and the picture in a fenced `mermaid` block. A picture of more than 60 lines is folded in `<details>`. A new workflow gets its plain diagram, folded.
 - Labels come from source comments, so they are printed as code spans. A label cannot add markup or mention anyone.
 - The output stays under `--max-length` (default 65000; GitHub refuses a comment over 65536). When it is too long, pictures are dropped first, from the last workflow back, with a line that says so. If it is still too long, workflows are cut from the end and the comment says how many.
 

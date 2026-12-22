@@ -220,6 +220,9 @@ function lcs(a: T[], b: T[], min = 1): Array<[T, T]> {
 
 interface Gap { a: T[]; b: T[] }
 
+/** A `try` or a plain cancellation scope put around steps is reported, but the steps still run in the same order. */
+const sameOrder = (box: T) => box.kind === "try" || (box.kind === "scope" && box.r?.subtype !== "with-timeout");
+
 /** The weight from which two items are the same without leaning on where they sit. */
 const SURE = 80;
 
@@ -256,10 +259,8 @@ function align(a: List, b: List, gaps: Gap[]): void {
  * Only steps that are surely the same are paired here: the same name, or reading the same.
  *
  * A helper function's group is how the code is organised, not a step: steps that only
- * entered or left one are paired as if nothing happened to them. A `try` or a plain
- * cancellation scope around steps is reported, but the steps still run in the same order.
+ * entered or left one are paired as if nothing happened to them.
  */
-const sameOrder = (box: T) => box.kind === "try" || (box.kind === "scope" && box.r?.subtype !== "with-timeout");
 function wrapped(gap: Gap, gaps: Gap[]): void {
   const run = (outer: T[], other: T[]) => {
     for (const box of outer) {
@@ -674,7 +675,7 @@ export interface FormatDiffOptions {
   compared?: string;
   /** Markdown: the longest output allowed, in characters. Diagrams are dropped first, then whole workflows. Default 65000. */
   maxLength?: number;
-  /** Markdown: a diagram with more lines than this is folded. Default 40. */
+  /** Markdown: a diagram with more lines than this is folded. Default 60. */
   foldAt?: number;
 }
 
@@ -742,7 +743,7 @@ export function formatDiff(d: IRDiff, options: FormatDiffOptions | "text" | "mar
   const compared = o.compared ? ` Compared ${o.compared}.` : "";
   if (d.same) return `${head}No step changes.${compared}\n`;
   const max = o.maxLength ?? 65000;
-  const foldAt = o.foldAt ?? 40;
+  const foldAt = o.foldAt ?? 60;
   const section = (w: WorkflowDiff, draw: boolean): string => {
     const file = w.file.after ?? w.file.before;
     const lines = [`#### ${escapeMd(w.name)}${file ? ` ${markdownCode(file)}` : ""}`, ""];
