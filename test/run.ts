@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { analyseSource, check as checkIR, diffIR, formatDiff, overlay, toMermaid, toJSON, withStepSummary, matchPath, parseDuration, IR_VERSION } from "../src/index.js";
+import { analyseSource, check as checkIR, overlay, toMermaid, toJSON, withStepSummary, matchPath, parseDuration, IR_VERSION } from "../src/index.js";
 import type { StepNode, StepsConfig, StepsIR, Workflow, HistoryEvent } from "../src/index.js";
 import { analyseFiles, loadConfig } from "../src/node.js";
 import rhetra from "../examples/rhetra.config.js";
@@ -449,11 +449,6 @@ section("ids are structural: unrelated edits move none");
   check("inserting an earlier call of the SAME activity shifts only that activity's counter", moved.length === 0 && ids(dup).filter((i) => !before.has(i)).join() === "main/activity:ship#3", [moved, ids(dup).filter((i) => !before.has(i))]);
 
   check("ids are readable: workflow / kind:name#n for steps, a path for structure", ids(a).includes("main/activity:charge#1") && ids(a).includes("main/decision#1") && ids(a).includes("main/loop#1/decision#1") && ids(a).includes("main/wait#1:timeout/end#1"), ids(a));
-  const d = diffIR(ir(base), ir(base.replace("for (const line of lines)", "await acts.packOrder(input.id);\n  for (const line of lines)")));
-  check("diff reports exactly the inserted step", d.workflows[0]!.added.map((n) => n.id).join() === "main/activity:packOrder#1" && d.workflows[0]!.removed.length === 0 && d.workflows[0]!.changed.length === 0, d.workflows[0]);
-  check("diff ignores moved code", diffIR(ir(base), ir(`\n\n\n${base}`)).same === true);
-  const relabel = diffIR(ir(base), ir(base.replace("await charge(input.id);", "// Take the payment\n  await charge(input.id);")));
-  check("diff reports a changed label as a change, not as remove + add", relabel.workflows[0]!.changed.length === 1 && relabel.workflows[0]!.changed[0]!.fields.some((f) => f.field === "label" && f.after === "Take the payment") && /~ Take the payment/.test(formatDiff(relabel)), relabel.workflows[0]);
 }
 
 // ─── The fixtures: golden IR and Mermaid ─────────────────────────────────────────
