@@ -1824,7 +1824,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
     return [{
       t: "try",
-      c: { kind: "try", label: onStop ? "Undone if cancelled" : "Compensated on failure", detail: "the steps the catch block guards", loc: tryLoc },
+      c: { kind: "try", label: onStop ? "Handled if cancelled" : "Compensated on failure", detail: "the steps the catch block guards", loc: tryLoc },
       body: { ...tail, items: [...body.items, ...tail.items] },
       lane: {
         c: { kind: "compensation", subtype: onStop ? "on-cancel" : "on-error", label: onStop ? "If the run is cancelled" : "If a step fails", detail: onStop ? "compensation, runs even when cancelled" : "the catch block", loc: catchLoc },
@@ -1978,7 +1978,6 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const fn = call.arguments[call.arguments.length - 1];
       const body = callbackSeq(fn, ctx);
       if (!body || body.items.length === 0) return [];
-      if (scopeKind === "nonCancellable" && ctx.inCatch) return body.items;
       const ctorOpts = chain!.segs[0]?.args?.[0];
       const cancellable = prop(ctorOpts, "cancellable");
       const timeout = scopeKind === "withTimeout" ? durationOf(call.arguments[0], ctx.scope) : ctorOpts ? durationOf(prop(ctorOpts, "timeout"), ctx.scope) : null;

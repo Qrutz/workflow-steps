@@ -272,7 +272,7 @@ section("try / catch, cancellation scopes, compensation");
   check("the compensation is not wired into the main line by an edge", saga.edges.every((e) => !e.to.startsWith(comp!.id) || e.from.startsWith(comp!.id)), saga.edges.map((e) => e.id));
 
   const stop = one(`try { await charge(1); await ship(1); } catch (err) { if (!isCancellation(err)) throw err; await CancellationScope.nonCancellable(async () => { await refund(1); }); throw err; }`);
-  check("a catch that only lets a cancellation through is an on-cancel compensation", region(stop, "compensation")[0]?.subtype === "on-cancel" && region(stop, "scope").length === 0 && steps(stop).some((n) => n.label === "Refund" && n.region === region(stop, "compensation")[0]!.id), stop.regions);
+  check("a catch that only lets a cancellation through is an on-cancel compensation", region(stop, "compensation")[0]?.subtype === "on-cancel" && region(stop, "scope")[0]?.subtype === "non-cancellable" && region(stop, "scope")[0]?.parent === region(stop, "compensation")[0]!.id && steps(stop).some((n) => n.label === "Refund" && n.region === region(stop, "scope")[0]!.id), stop.regions);
 
   const mixed = one(`try { await charge(1); await ship(1); } catch (err) { if (isCancellation(err)) { await refund(1); } await notify(1); throw err; }`);
   check("a catch that also handles failures is on-error, with the cancellation test as a decision inside", region(mixed, "compensation")[0]?.subtype === "on-error" && mixed.nodes.some((n) => n.kind === "decision" && n.region === region(mixed, "compensation")[0]!.id), mixed.regions);
@@ -855,6 +855,9 @@ section("field: what real code does");
   { const src = (body: string) => `import { memo } from "some-lib";\nimport { proxyActivities } from "@temporalio/workflow";\nconst { lookUp } = proxyActivities<any>({ startToCloseTimeout: "1m" });\nconst tidy = memo((t: string) => t.trim());\nconst fetchIt = memo(async (t: string) => lookUp(t), { name: "fetch" });\nexport async function main(p: string) { ${body} }`;
     const w = analyseSource(src(`const a = await tidy(p); await fetchIt(a);`)).workflows[0]!;
     check("samples-11 a package wrapper around a function written here is followed into that function", w.nodes.filter((n) => n.kind === "unknown").length === 0 && w.nodes.some((n) => n.name === "lookUp"), w.nodes.map((n) => n.label)); }
+  { const w = one(`try { await charge(1); await ship(1); } catch (e) { if (isCancellation(e)) { await CancellationScope.nonCancellable(async () => { await refund(1); }); } throw e; }`);
+    const sc = w.regions.find((r) => r.subtype === "non-cancellable");
+    check("samples-8 a non-cancellable scope inside a cancel handler keeps its frame", !!sc && sc.children.some((c) => c.includes("refund")), w.regions.map((r) => [r.label, r.children])); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);

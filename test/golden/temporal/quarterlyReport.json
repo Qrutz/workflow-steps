@@ -338,7 +338,7 @@
         {
           "id": "quarterlyReport/try#1",
           "kind": "try",
-          "label": "Undone if cancelled",
+          "label": "Handled if cancelled",
           "detail": "the steps the catch block guards",
           "children": [
             "quarterlyReport/try#1/scope#1"
