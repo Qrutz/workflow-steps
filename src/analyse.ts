@@ -2828,11 +2828,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const body: string[] = [];
     const counts = new Map<string, number>();
     const take = (base: string): string => { const n = (counts.get(base) ?? 0) + 1; counts.set(base, n); return `${base}#${n}`; };
-    type Port = { node: string; arm?: string; label?: string };
+    type Port = { node: string; arm?: string; label?: string; /** As a lane's target: reached by a loop-back edge with this id tag. */ back?: string };
     const seen = new Set<string>();
     const connect = (from: Port[], to: Port[], kind: Edge["kind"] = "flow", tag = "") => {
       for (const f of from) for (const t of to) {
-        if (f.node.startsWith(LANE)) { const [k, n] = f.node.slice(LANE.length).split(":"); lanes[Number(n)]!.after[k as "e" | "r" | "b" | "s"].push(t); continue; }
+        if (f.node.startsWith(LANE)) { const [k, n] = f.node.slice(LANE.length).split(":"); lanes[Number(n)]!.after[k as "e" | "r" | "b" | "s"].push(kind === "loop-back" ? { ...t, back: tag } : t); continue; }
         const id = `${f.node}->${t.node}${f.arm ? `:${f.arm}` : ""}${tag}`;
         if (seen.has(id)) continue;
         seen.add(id);
@@ -2841,7 +2841,13 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     };
     /** `after`: what follows the try, for a catch that carries on instead of rethrowing. */
     const lanes: Array<{ c: RDraft; body: Seq; parent?: string; of: string; /** What each way out of the lane leads to: falling off its end, leaving the helper, break, continue. */ after: { e: Port[]; r: Port[]; b: Port[]; s: Port[] } }> = [];
-    const layLane = (lane: (typeof lanes)[number], id: string) => { const b = laySeq(lane.body, id); connect(b.exits, lane.after.e); connect(b.returns, lane.after.r); connect(b.breaks, lane.after.b); connect(b.skips, lane.after.s); };
+    const layLane = (lane: (typeof lanes)[number], id: string) => {
+      const b = laySeq(lane.body, id);
+      for (const [from, to] of [[b.exits, lane.after.e], [b.returns, lane.after.r], [b.breaks, lane.after.b], [b.skips, lane.after.s]] as const) {
+        connect(from, to.filter((t) => t.back === undefined));
+        for (const t of to) if (t.back !== undefined) connect(from, [t], "loop-back", t.back);
+      }
+    };
     const LANE = "\u0000lane";
     /** Where named steps are counted: the workflow, or the handler being laid out. */
     let named = name;
@@ -2923,7 +2929,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const b = laySeq(it.body, id);
         if (it.c.kind === "loop") {
           // The round ends and the next one starts: an edge back to the first step, so the frame reads as a loop.
-          connect([...b.exits, ...b.skips].filter((x) => !x.node.startsWith(LANE)), b.entries, "loop-back", "~next");
+          connect([...b.exits, ...b.skips], b.entries, "loop-back", "~next");
           return { ...b, exits: it.infinite ? b.breaks : [...b.exits, ...b.breaks], breaks: [], skips: [] };
         }
         return b;
@@ -3053,6 +3059,13 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     // Edges in reading order: by where they leave from, then where they go.
     const at = new Map(nodes.map((x, i) => [x.id, i]));
     edges.sort((x, y) => (at.get(x.from)! - at.get(y.from)!) || (at.get(x.to)! - at.get(y.to)!));
+    // The natural End is drawn only if some path reaches it (a catch that was to lead there may itself end the run).
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const n = nodes[i]!;
+      if (n.kind !== "end" || n.id.lastIndexOf("/end#") !== name.length || !n.id.startsWith(name) || edges.some((e) => e.to === n.id)) continue;
+      nodes.splice(i, 1);
+      const at = body.indexOf(n.id); if (at >= 0) body.splice(at, 1);
+    }
     // Last check on the drawn graph: a decision whose arms all lead to the same node decides nothing. It goes; what led to it leads on.
     for (let again = true; again; ) {
       again = false;

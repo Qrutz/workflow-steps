@@ -105,7 +105,7 @@ The JSON is the step graph that every other output is made from. Ids are stable:
 <!-- generated: workflow-steps src/workflows --json | in=main head=10 -->
 ```json
 {
-  "irVersion": "1.1",
+  "irVersion": "1.2",
   "generator": {
     "name": "workflow-steps",
     "version": "0.1.0"

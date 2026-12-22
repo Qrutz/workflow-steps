@@ -4,13 +4,13 @@ One JSON document per analysis. It is the only thing the outputs read: Mermaid, 
 
 - Schema: [`schema/ir.schema.json`](../schema/ir.schema.json) (JSON Schema draft-07).
 - Types: `StepsIR`, `Workflow`, `StepNode`, `Region`, `Edge`, `Handler` from `workflow-steps`.
-- Version: `irVersion`, currently `"1.1"`. 1.1 added the `opaque-call` unknown code and the subtypes marked "1.1" below.
+- Version: `irVersion`, currently `"1.2"`. 1.1 added the `opaque-call` unknown code and the subtypes marked "1.1" below. 1.2 added loop-back edges for loop rounds, the End node at the natural end of a workflow, and the region subtypes `background` and `registered`.
 
 ## Document
 
 ```json
 {
-  "irVersion": "1.1",
+  "irVersion": "1.2",
   "generator": { "name": "workflow-steps", "version": "0.1.0" },
   "workflows": [ ... ],
   "diagnostics": [ { "severity": "warning", "message": "...", "file": "...", "line": 12 } ]
@@ -113,7 +113,7 @@ A signal whose name is a run-time value (`handle.signal(nameVariable)`) is `unkn
 | `compensation` | A `catch` that holds steps. | its `try` region | `on-error`, `on-cancel` |
 | `scope` | A `CancellationScope`. | | `non-cancellable`, `cancellable`, `with-timeout` |
 | `handler` | The body of a signal or update handler that holds steps. | the handler id | `signal`, `update`, `query` |
-| `group` | The steps of one helper function, where it was called. | | `finally` (a `finally` block: runs on success and on failure, 1.1), `callback` (a callback handed to code the analyser cannot see into, 1.1) |
+| `group` | The steps of one helper function, where it was called. | | `finally` (a `finally` block: runs on success and on failure, 1.1), `callback` (a callback handed to code the analyser cannot see into, 1.1), `background` (steps started without `await`, 1.2), `registered` (closures run from a list, no order drawn, 1.2) |
 
 Where regions are listed:
 
@@ -130,14 +130,18 @@ Walking `body`, then for each node its `arms[].region`, then each region's `chil
 
 | Field | Meaning |
 |---|---|
-| `id` | `<from>-><to>` plus `:<arm>` when it leaves by an arm. |
+| `id` | `<from>-><to>` plus `:<arm>` when it leaves by an arm, plus `~next` for the edge that starts the next round of a loop. |
 | `from`, `to` | Node ids. Always nodes, never regions. |
 | `arm`, `label` | The arm of `from` this edge leaves by, and its label. |
-| `kind` | `flow`, or `loop-back` for the edge from a `continue-as-new` node to the start. |
+| `kind` | `flow`, or `loop-back`. A `loop-back` edge runs from a `continue-as-new` node to the start, or (1.2, id ends in `~next`) from where a loop round ends to the loop's first step. |
 
 What edges do not say:
 
-- A loop has no back edge. The `loop` region says it repeats. An edge leaves the loop from wherever the body can fall through or `break`.
+- A loop has one `loop-back` edge from each place a round ends (falling off the body, `continue`) to its first step. A `flow` edge leaves the loop from wherever the body can fall through or `break`. A loop whose body always returns or throws has no edge onward: what follows it is joined to the step before the loop.
+- Steps started without `await` sit in a `group` region with subtype `background`. One edge leads into it. The main line goes on from the step before it, not from its end. A callback handed over in an object (`callback` group, "When x is called") built without `await` is drawn the same way.
+- Closures run from a list (`group`, subtype `registered`, "Those registered so far") have no edges between them: which of them run, and in what order, depends on how far the workflow got.
+- Every exit of a `try` (falling off, `return`, `break`, `continue`) passes through its `finally` group.
+- A catch that returns from a helper, breaks or continues has edges to where that leads. A catch that rethrows after steps ends in a `Fail` end node.
 - A `try` and its `compensation` are not joined by an edge. `compensation.of` names the `try`.
 - A handler region has edges only inside itself. A handler runs beside the main line, whenever its message arrives.
 - A `parallel` or `race` region has one edge from the node before into each arm, and one from each arm to the node after.
@@ -199,3 +203,23 @@ Ids are not line numbers and not hashes of the source. They are made of the thin
 ## Versioning
 
 `irVersion` is `major.minor`. A minor version adds optional fields, node subtypes, region subtypes or `unknown` codes. A major version changes or removes a field, a kind, or the id scheme. A reader should accept any `1.x` and ignore fields it does not know.
+
+## What is drawn and what is not
+
+- A decision is drawn only where it changes which steps run. After helpers are inlined, a decision, loop or helper frame that holds no step, and whose early returns skip no step, is removed. A decision whose arms all lead to the same node is removed.
+- `throw`: a guard (`if (!x) throw` with nothing before the throw in its block) is not drawn. A throw after steps in its block, a `switch` case that only throws, and an `else` arm that only throws when the other arm has steps are drawn as an end node with subtype `fail`. A throw inside a `try` that has a `catch` is not a fail.
+- The normal path ends in an end node (`<workflow>/end#n`, subtype `return`). A loop that never exits has none after it.
+- A node that cannot be reached from the start is not emitted, except inside handler and compensation regions.
+- Helper calls are followed 16 deep (`maxDepth`) and at most 4000 helper calls per workflow. Past either limit the call is an `unknown` with code `depth-limit`.
+- A workflow whose Mermaid text is over 45,000 characters gets a warning diagnostic. Mermaid stops at 50,000 by default.
+
+## Comment labels
+
+A comment names a step when all of this holds:
+
+- It is the comment directly above the statement, or at the end of the first line of the statement. A block comment must be on one line.
+- The statement produces exactly one step, decision or frame. A comment on a call does not name a decision inside the helper it calls. A comment names a decision only on the `if` or `switch` itself.
+- `// @step Some name` is always taken as written.
+- Otherwise a leading list marker (`2)`, `1.`, `-`, `*`, `step 3:`) and a closing aside in brackets are dropped first. Then the text must be at most 60 characters. It must start with a capital letter, or be at most 6 words. It must not contain code characters (brackets, `=`, `;`, a dotted name, a URL), must not be two sentences, must not end in `,` or `:`, must not be a tool directive or a TODO, and must not open like a remark about the code ("this", "we", "if", "when", "note", "make sure" and similar).
+
+A comment that fails the rule is ignored without a message. The label is then derived from the call. `labelSource` says which one was used.
