@@ -3003,6 +3003,13 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     body.push(startId);
     const main = laySeq(seq);
     connect([{ node: startId }], main.entries);
+    // The normal path ends by falling off the end of the function: an End there, so every path visibly ends.
+    if (main.exits.length > 0 || main.returns.length > 0) {
+      const endId = take(`${name}/end`);
+      nodes.push({ id: endId, kind: "end", subtype: "return", label: "End", labelSource: "derived", detail: "", loc: { ...locOf(fn), line: locOf(fn).endLine } });
+      body.push(endId);
+      connect([...main.exits, ...main.returns], [{ node: endId }]);
+    }
     // Compensation lanes, in the order their try was met. A lane may hold a try of its own.
     for (let i = 0; i < lanes.length; i++) {
       const lane = lanes[i]!;

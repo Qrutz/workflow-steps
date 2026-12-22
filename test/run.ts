@@ -219,7 +219,7 @@ section("decisions: only where they change which steps run");
   check("an if with no step in either arm is invisible", !has(noSteps, "decision"), labels(noSteps));
 
   const throwOnly = one(`const r = await charge(1); if (!r.ok) throw new Error(r.error); if (input.bad) throw ApplicationFailure.nonRetryable("bad input");`);
-  check("a guard that only throws is invisible", !has(throwOnly, "decision") && !has(throwOnly, "end"), throwOnly.nodes.map((n) => n.label));
+  check("a guard that only throws is invisible", !has(throwOnly, "decision") && !throwOnly.nodes.some((n) => n.subtype === "fail"), throwOnly.nodes.map((n) => n.label));
 
   const guard = one(`if (input.status !== "open") return; await charge(1);`);
   check("an early return is a decision whose arm ends", guard.nodes.find((n) => n.kind === "decision")?.label === "Status is open?" && has(guard, "end", "return"), guard.nodes.map((n) => n.label));
@@ -314,7 +314,7 @@ section("helpers: inlined when they hold steps, invisible when they do not");
 {
   const helper = one(`await stamp(input); await noisy(); const s = describe(input);`,
     `async function stamp(o: any) { if (o.done) return; await charge(o); }\nasync function noisy() { log.info("x"); }\nconst describe = (o: any) => String(o);`);
-  check("a helper's early return is a decision: the step after it is conditional", steps(helper).filter((n) => n.kind !== "decision").length === 1 && steps(helper).some((n) => n.name === "charge") && has(helper, "decision") && !has(helper, "end"), helper.nodes.map((n) => n.label));
+  check("a helper's early return is a decision: the step after it is conditional", steps(helper).filter((n) => n.kind !== "decision").length === 1 && steps(helper).some((n) => n.name === "charge") && has(helper, "decision") && helper.nodes.filter((n) => n.kind === "end").length === 1, helper.nodes.map((n) => n.label));
 
   const twice = one(`// Reserve stock\n  await move(input, -1);\n  await charge(1);\n  await move(input, 1);`, `async function move(order: any, by: number) { await audit(order); await ship(by); }`);
   const groups = region(twice, "group");
@@ -866,7 +866,7 @@ section("field: what real code does");
 function pick(a: number, b: number) { switch (a) { case 1: return b; default: if (b > 2) { return a; } return 0; } }
 async function guarded(n: number) { if (n < 0) return; if (n > 9) { n = 9; } await charge(n); if (n === 3) return; await refund(n); }`;
     const quiet = one(`const ok = isClean(input.items); const s = input.items.sort((x, y) => pick(x.length, y.length)); await charge(1); if (isClean(s)) { input.items.map((v) => (v.length > 2 ? v : "")); } await ship(1);`, helpers);
-    check("c-1 code with no step draws nothing, through helpers, callbacks and loops", quiet.nodes.map((n) => n.label).join(",") === "Start,Charge,Ship" && quiet.regions.length === 0, toMermaid(quiet));
+    check("c-1 code with no step draws nothing, through helpers, callbacks and loops", quiet.nodes.map((n) => n.label).join(",") === "Start,Charge,Ship,End" && quiet.regions.length === 0, toMermaid(quiet));
     const mixedH = one(`await guarded(input.n); await ship(1);`, helpers);
     const dec = mixedH.nodes.filter((n) => n.kind === "decision");
     check("c-1 in a helper with steps, an early return that skips a step stays a decision; a branch that changes no step goes", dec.length === 2 && orphans(mixedH).length === 0, toMermaid(mixedH)); }
@@ -901,7 +901,7 @@ async function lost(ctx: { deps: { acts: A } }) { await ctx.deps.acts.charge(3);
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);
   check("a return inside a try in a helper passes through the finally, then goes on", edge(finRet, "Not done?", "Refund") && edge(finRet, "Refund", "Ship") && orphans(finRet).length === 0, toMermaid(finRet));
   const dead = one(`if (input.old) return legacy(); await ship(1);`, `async function legacy(): Promise<never> { while (true) { await charge(1); } }`);
-  check("no End is drawn after a loop that never exits", orphans(dead).length === 0 && !dead.nodes.some((n) => n.kind === "end"), toMermaid(dead));
+  check("no End is drawn after a loop that never exits", orphans(dead).length === 0 && dead.nodes.filter((n) => n.kind === "end").length === 1 && !dead.edges.some((e) => e.kind === "flow" && dead.nodes.find((n) => n.id === e.from)?.name === "charge"), toMermaid(dead));
   const canTry = one(`try { await charge(1); await ship(1); return continueAsNew(); } catch (e) { await refund(1); throw e; }`);
   check("a try that ends in continue-as-new gets no second End", orphans(canTry).length === 0 && !canTry.nodes.some((n) => n.kind === "end" && n.label === "End"), toMermaid(canTry));
   i = fld("samples-3-saga-compensation-array-dropped.ts");
@@ -989,6 +989,9 @@ async function lost(ctx: { deps: { acts: A } }) { await ctx.deps.acts.charge(3);
   check("every field diagram passes the Mermaid lint and the schema", all.workflows.every((w) => lintMermaid(toMermaid(w)).length === 0) && validate(JSON.parse(readFileSync(join(pkg, "schema/ir.schema.json"), "utf8")), JSON.parse(toJSON(all))).length === 0, all.workflows.filter((w) => lintMermaid(toMermaid(w)).length > 0).map((w) => lintMermaid(toMermaid(w))));
   check("the invariant holds for every inline workflow in this file", inlineOrphans.length === 0, inlineOrphans);
   check("no decision in this file has arms that all lead to the same place", inlineIdle.length === 0, inlineIdle);
+  { const plain = one(`await charge(1); if (input.a) { await ship(1); return; } await refund(1);`);
+    const ends = plain.nodes.filter((n) => n.kind === "end");
+    check("the normal path ends in an End node, as an early return does", ends.length === 2 && plain.edges.some((e) => plain.nodes.find((n) => n.id === e.from)?.name === "refund" && e.to === "main/end#1") && !one(`while (true) { await charge(1); }`).nodes.some((n) => n.kind === "end"), plain.nodes.map((n) => n.id)); }
   { const bigSrc = `${PRELUDE}\nexport async function main(input: any) { ${Array.from({ length: 900 }, (_, k) => `if (input.a${k}) { await charge(${k}); } else { await refund(${k}); }`).join(" ")} }`;
     const big = analyseSource(bigSrc);
     check("a workflow whose Mermaid text is over what Mermaid draws gets a warning that says so", toMermaid(big.workflows[0]!).length > 45000 && big.diagnostics.some((d) => d.severity === "warning" && d.message.includes("maxTextSize")) && !analyseSource(`${PRELUDE}\nexport async function main() { await charge(1); }`).diagnostics.some((d) => d.message.includes("maxTextSize")), big.diagnostics); }

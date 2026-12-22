@@ -18,7 +18,8 @@
         "fulfilOrder/marker:warehouse-routing#1",
         "fulfilOrder/activity:shipOrder#1",
         "fulfilOrder/marker:settle-before-mail#1",
-        "fulfilOrder/activity:emailTracking#1"
+        "fulfilOrder/activity:emailTracking#1",
+        "fulfilOrder/end#1"
       ],
       "nodes": [
         {
@@ -251,6 +252,19 @@
               "via": []
             }
           ]
+        },
+        {
+          "id": "fulfilOrder/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "detail": "",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 25,
+            "endLine": 25
+          }
         }
       ],
       "regions": [
@@ -371,6 +385,12 @@
           "id": "fulfilOrder/marker:settle-before-mail#1:patched/timer#1->fulfilOrder/activity:emailTracking#1",
           "from": "fulfilOrder/marker:settle-before-mail#1:patched/timer#1",
           "to": "fulfilOrder/activity:emailTracking#1",
+          "kind": "flow"
+        },
+        {
+          "id": "fulfilOrder/activity:emailTracking#1->fulfilOrder/end#1",
+          "from": "fulfilOrder/activity:emailTracking#1",
+          "to": "fulfilOrder/end#1",
           "kind": "flow"
         }
       ],

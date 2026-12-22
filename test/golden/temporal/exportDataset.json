@@ -17,6 +17,7 @@
         "exportDataset/activity:readFeatureFlag#1",
         "exportDataset/activity:startExport#1",
         "exportDataset/try#1",
+        "exportDataset/end#1",
         "exportDataset/compensation#1"
       ],
       "nodes": [
@@ -263,6 +264,19 @@
               ]
             }
           ]
+        },
+        {
+          "id": "exportDataset/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "detail": "",
+          "loc": {
+            "file": "polling.ts",
+            "line": 46,
+            "endLine": 46
+          }
         },
         {
           "id": "exportDataset/compensation#1/decision#1",
@@ -583,6 +597,12 @@
           "from": "exportDataset/try#1/loop#1/timer#1",
           "to": "exportDataset/activity:getExportStatus#1",
           "kind": "loop-back"
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/timer#1->exportDataset/end#1",
+          "from": "exportDataset/try#1/loop#1/timer#1",
+          "to": "exportDataset/end#1",
+          "kind": "flow"
         },
         {
           "id": "exportDataset/compensation#1/decision#1->exportDataset/activity:cancelExport#1:yes",
