@@ -111,7 +111,7 @@ type Item =
   | { t: "branch"; node: Draft; arms: Arm[]; /** A real `switch`: a `break` in an arm leaves it. */ sw?: true }
   /** One inlined function body: a `return` inside it leaves it, not the run. No region of its own. */
   | { t: "frame"; body: Seq }
-  | { t: "group"; c: RDraft; body: Seq; infinite?: boolean; /** Started without `await`: runs beside what follows, which does not wait for it. */ aside?: true }
+  | { t: "group"; c: RDraft; body: Seq; infinite?: boolean; /** Started without `await`: runs beside what follows, which does not wait for it. */ aside?: true; /** A loop whose body always leaves: what follows it is reached only when it runs no round. */ bypass?: true }
   | { t: "fork"; c: RDraft; arms: Seq[] }
   | { t: "try"; c: RDraft; body: Seq; lane: { c: RDraft; body: Seq } }
   /** A try with a finally: every way out of `body` (falling off, return, break, continue) passes through `lane`, the finally frame. */
@@ -2403,7 +2403,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       }
       // A body that ends in `break` runs once and goes on.
       if (body.ends && body.endsBy === "break") infinite = false;
-      const loop: Extract<Item, { t: "group" }> = { t: "group", c: { kind: "loop", subtype, label, detail, loc: locOf(st) }, body: { items: body.items, ends: false }, infinite };
+      // A body that always returns or throws runs at most once: it says how it leaves, and nothing loops back from there.
+      const leaves = body.ends && (body.endsBy === "return" || body.endsBy === "throw");
+      const lb = leaves ? armSeq(body, locOf(st), ctx, true) : body;
+      const loop: Extract<Item, { t: "group" }> = { t: "group", c: { kind: "loop", subtype, label, detail, loc: locOf(st) }, body: leaves ? { ...lb, items: lb.items } : { items: body.items, ends: false }, infinite, ...(leaves && !infinite ? { bypass: true as const } : {}) };
       // A loop that only starts steps and never waits for one runs them side by side.
       if (!infinite && body.items.length > 0 && body.items.every((x) => x.t === "group" && x.aside)) { loop.body.items = body.items.flatMap((x) => (x as Extract<Item, { t: "group" }>).body.items); asParallel(loop, false); }
       push([...pre, loop]);
@@ -2866,6 +2869,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const skips: Port[] = [];
       let any = false;
       const asideExits: Port[] = [];
+      let carry: Port[] = [];
       for (const it of s.items) {
         if (it.t === "node" && it.node.dead) continue;
         // An End after something that never hands on (an endless loop, arms that all end) is never reached: not drawn.
@@ -2873,16 +2877,20 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const b = layItem(it, parent);
         if (!b.any && b.entries.length === 0) continue;
         if (prev) connect(prev, b.entries);
+        if (carry.length > 0 && !(it.t === "group" && (it.aside || it.bypass))) { connect(carry, b.entries); carry = []; }
         // Before the first step that hands on, everything laid is a way in (a background frame, then the main line).
         if (!prev) entries = [...(entries ?? []), ...b.entries];
         any = true;
         // A background frame is a side branch: the main line goes on from where it was.
         if (it.t === "group" && it.aside) { asideExits.push(...b.exits); continue; }
+        // A loop that always leaves in its first round: the main line goes on from before it (no round), its own ways out are kept.
+        if (it.t === "group" && it.bypass) { breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb); skips.push(...b.skips); carry.push(...b.exits); continue; }
         prev = b.exits;
         breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb); skips.push(...b.skips);
       }
       // Nothing but background frames: what follows can only be drawn after them.
       if (!prev && asideExits.length > 0) prev = asideExits;
+      if (carry.length > 0) prev = [...(prev ?? []), ...carry];
       // A sequence that returns or throws hands nothing on; one that leaves a helper or a switch hands on to what follows that.
       if (s.ends && s.soft === "fn") returns.push(...(prev ?? []));
       if (s.ends && s.soft === "switch") swb.push(...(prev ?? []));

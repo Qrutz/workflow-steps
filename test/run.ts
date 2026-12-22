@@ -831,6 +831,12 @@ section("field: what real code does");
   { const src = (decl: string) => `import { Agent } from "some-agent-sdk";\nimport { sleep } from "@temporalio/workflow";\nexport async function main(p: string) { ${decl} await sleep(1000); if (p) { agent = new Agent({}); } await agent!.invoke(p); }`;
     const lbl = (d: string) => analyseSource(src(d)).workflows[0]?.nodes.filter((n) => n.unknown).map((n) => n.label).join(",");
     check("samples-4 a let declared empty and assigned once stands for that value", lbl("let agent: Agent | undefined;") === "Invoke" && lbl("let agent: Agent | null = null;") === "Invoke", [lbl("let agent: Agent | undefined;"), lbl("let agent: Agent | null = null;")]); }
+  { const w = one(`for (const x of input.items) { await charge(x); return; } await ship(1);`);
+    const end = w.nodes.find((n) => n.kind === "end");
+    check("samples-7 a loop body that always returns ends there; the step after the loop is reached only past the loop", !!end && w.edges.some((e) => e.to === end!.id && w.nodes.find((n) => n.id === e.from)?.name === "charge") && !w.edges.some((e) => w.nodes.find((n) => n.id === e.from)?.name === "charge" && w.nodes.find((n) => n.id === e.to)?.name === "ship") && w.edges.some((e) => e.from.endsWith("/start") && w.nodes.find((n) => n.id === e.to)?.name === "ship"), toMermaid(w));
+    const h = one(`await once(input.items); await ship(1);`, `async function once(xs: string[]) { let n = 0; while (n < 3) { n++; try { await charge(n); await refund(n); return; } catch (e) { if (n === 3) throw e; } } }`);
+    check("samples-7 a retry loop in a helper: its return leaves the helper and goes on", h.edges.some((e) => h.nodes.find((n) => n.id === e.from)?.name === "refund" && h.nodes.find((n) => n.id === e.to)?.name === "ship"), toMermaid(h));
+    check("samples-7 no node is cut off by a loop that returns", orphans(w).length === 0 && orphans(h).length === 0, [orphans(w), orphans(h)]); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);
