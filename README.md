@@ -271,10 +271,10 @@ By design:
 Not handled yet:
 
 - A third-party layer that runs the steps for you (an AI SDK plugin, an agent framework) is an `unknown` step until you describe it in an [adapter config](docs/adapters.md). When all the work of a workflow goes through such a layer, the workflow may not be listed, and a message says so.
-- `scope.run(...)` without `await`, and a loop that starts steps and never joins them, are drawn as steps in sequence. They run in the background.
-- `continue` or `break` inside a `try` that has a `finally` is not drawn through the `finally` frame.
-- Workflows exported with CommonJS `module.exports` are not found.
-- Helper calls nested more than 8 deep become `unknown` steps (`maxDepth` in the config).
+- Concurrency built by hand can be drawn as a sequence or a plain loop: promises pushed to a list under conditions, a hand-written worker pool, several spread lists inside one `Promise.all`.
+- Some exits are drawn wrong: `break` to a label from inside a `switch`, and a retry loop whose `catch` rethrows only on some condition. A guard at the top of a flow, `if (!x) throw`, is not drawn; a throw anywhere else is a "Fail" end.
+- A few things can still be dropped with no `unknown` step: a wait behind an optional object (`wake?.wait()`), `patched()` passed as an argument, a variable that is assigned in more than one place and then called.
+- Workflows exported with CommonJS `module.exports` are not found. Helper calls nested more than 16 deep become `unknown` steps (`maxDepth` in the config).
 - The diff compares steps. A change in arguments or inside an activity is not a difference.
 
 When no workflow is found, the exit code is 0 unless `--check` or `--strict` is given. `--strict` fails on `unknown` steps. It cannot fail on a step the analyser did not see at all.
