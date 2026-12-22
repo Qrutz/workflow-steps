@@ -43,6 +43,7 @@
  */
 
 import ts from "typescript";
+import { toMermaid } from "./mermaid.js";
 import { IR_VERSION } from "./ir.js";
 import type { Diagnostic, Edge, Handler, LabelSource, Loc, NodeKind, Region, RegionKind, Site, StepNode, StepsIR, Unknown, Workflow } from "./ir.js";
 import { matchPath } from "./config.js";
@@ -2750,7 +2751,50 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   }
 
   // ── Emit: the walk's tree as flat nodes, regions and edges, with stable ids ──
+  // ── A decision exists only where it changes which steps run ──
+  // Inlined helpers bring their own ifs and loops. One with no step in any arm, whose early
+  // returns skip no step either, says nothing about the workflow: it is not drawn. Checked
+  // after inlining, from the inside out, so a helper of pure checks leaves nothing behind.
+  const substantive = (d: Draft) => !d.dead && d.kind !== "decision" && !(d.kind === "end" && (d.label === "Skip" || d.label === "Exit loop"));
+  const hasSub = (items: Item[]) => draftsOf(items).some(substantive);
+  /** The ways out a sequence takes besides falling off its end: leaving the helper, the switch, or the loop round. */
+  function leavesBy(s: Seq, out = { fn: false, sw: false, loop: false, hard: false }): { fn: boolean; sw: boolean; loop: boolean; hard: boolean } {
+    if (s.ends) { if (s.soft === "fn") out.fn = true; else if (s.soft === "switch") out.sw = true; else if (s.endsBy === "break" || s.endsBy === "continue") out.loop = true; else out.hard = true; }
+    for (const it of s.items) {
+      if (it.t === "node") { if (it.node.kind === "end" && (it.node.label === "Skip" || it.node.label === "Exit loop")) out.loop = true; }
+      else if (it.t === "branch") for (const a of it.arms) leavesBy(a.seq, out);
+      else if (it.t === "group") { if (it.c.kind !== "loop") leavesBy(it.body, out); else { const o = leavesBy(it.body); out.fn ||= o.fn; out.hard ||= o.hard; } }
+      else if (it.t === "fork") for (const a of it.arms) leavesBy(a, out);
+      else if (it.t === "try" || it.t === "fin") { leavesBy(it.body, out); leavesBy(it.lane.body, out); }
+    }
+    return out;
+  }
+  function prune(s: Seq, later: boolean, inLoop: boolean): void {
+    let after = later;
+    for (let i = s.items.length - 1; i >= 0; i--) {
+      const it = s.items[i]!;
+      if (it.t === "branch") {
+        for (const a of it.arms) prune(a.seq, after, inLoop);
+        if (it.node.kind === "decision" && !it.arms.some((a) => hasSub(a.seq.items))) {
+          const o = { fn: false, sw: false, loop: false, hard: false };
+          for (const a of it.arms) leavesBy(a.seq, o);
+          if (!o.hard && !((o.fn || o.sw) && (after || inLoop)) && !(o.loop && inLoop)) { s.items.splice(i, 1); continue; }
+        }
+      } else if (it.t === "frame") prune(it.body, false, false);
+      else if (it.t === "group") prune(it.body, it.c.kind === "loop" ? false : after, it.c.kind === "loop" ? hasSub(it.body.items) : inLoop);
+      else if (it.t === "fork") for (const a of it.arms) prune(a, after, inLoop);
+      else if (it.t === "try" || it.t === "fin") { prune(it.body, after, inLoop); prune(it.lane.body, after, inLoop); }
+      // A frame, loop or parallel region left with nothing in it is not drawn.
+      if ((it.t === "frame" || it.t === "group") && draftsOf(it.body.items).every((d) => d.dead) && !leavesAny(it.body)) { s.items.splice(i, 1); continue; }
+      if (it.t === "fork" && it.arms.every((a) => draftsOf(a.items).every((d) => d.dead))) { s.items.splice(i, 1); continue; }
+      after ||= hasSub([it]);
+    }
+  }
+  const leavesAny = (s: Seq) => { const o = leavesBy(s); return o.fn || o.sw || o.loop || o.hard; };
+
   function emit(name: string, fn: FnLike, seq: Seq, handlers: HandlerDraft[], title: string | undefined): Workflow {
+    prune(seq, false, false);
+    for (const h of handlers) if (h.body) { prune(h.body, false, false); if (!hasSub(h.body.items)) delete h.body; }
     const nodes: StepNode[] = [];
     const regions: Region[] = [];
     const edges: Edge[] = [];
@@ -2966,6 +3010,23 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     // Edges in reading order: by where they leave from, then where they go.
     const at = new Map(nodes.map((x, i) => [x.id, i]));
     edges.sort((x, y) => (at.get(x.from)! - at.get(y.from)!) || (at.get(x.to)! - at.get(y.to)!));
+    // Last check on the drawn graph: a decision whose arms all lead to the same node decides nothing. It goes; what led to it leads on.
+    for (let again = true; again; ) {
+      again = false;
+      for (const n of nodes) {
+        if (n.kind !== "decision") continue;
+        const out = edges.filter((e) => e.from === n.id);
+        if (out.length < 2 || new Set(out.map((e) => e.to)).size !== 1) continue;
+        const to = out[0]!.to;
+        for (const e of edges) if (e.to === n.id) e.to = to;
+        for (let i = edges.length - 1; i >= 0; i--) if (edges[i]!.from === n.id || edges[i]!.from === edges[i]!.to) edges.splice(i, 1);
+        for (let i = edges.length - 1; i >= 0; i--) if (edges.findIndex((x) => x.from === edges[i]!.from && x.to === edges[i]!.to && x.label === edges[i]!.label) !== i) edges.splice(i, 1);
+        nodes.splice(nodes.indexOf(n), 1);
+        for (const list of [body, ...regions.map((r) => r.children)]) { const at = list.indexOf(n.id); if (at >= 0) list.splice(at, 1); }
+        again = true;
+        break;
+      }
+    }
     return { name, ...(title ? { title } : {}), loc: locOf(fn), body, nodes, regions, edges, handlers: outHandlers };
   }
 
@@ -3080,6 +3141,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
   }
   for (const f of chosen) f.out = emit(finalName.get(f)!, f.ref.fn, f.seq, f.wf.handlers, titleOf(f.ref.fn));
+  // Mermaid refuses a diagram over 50,000 characters unless its `maxTextSize` is raised. Say so before a renderer does.
+  for (const f of chosen) {
+    const size = toMermaid(f.out!).length;
+    if (size > 45000) diagnostics.push({ severity: "warning", message: `${f.out!.name}: the Mermaid text is ${size} characters (${f.out!.nodes.length} nodes). Mermaid stops at 50,000 by default and will not draw it. Raise maxTextSize in the renderer, lower maxDepth in the config so deep helpers become one marked node each, or use the JSON output.`, file: f.file.rel });
+  }
   if (!explicit) {
     // Not silent about what was skipped: functions in workflow modules with nothing to draw.
     const quiet = new Map<FileInfo, string[]>();

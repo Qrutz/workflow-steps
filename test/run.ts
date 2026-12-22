@@ -32,9 +32,15 @@ const acts = proxyActivities<typeof activities>({ startToCloseTimeout: "1 minute
 
 /** One workflow function `main` written against plain Temporal. */
 const inlineOrphans: string[] = [];
+const inlineIdle: string[] = [];
+/** Decisions whose arms all lead to the same place: they change nothing about which steps run. */
+function idleDecisions(w: Workflow): string[] {
+  return w.nodes.filter((n) => n.kind === "decision").filter((n) => { const out = w.edges.filter((e) => e.from === n.id); return out.length >= 2 && new Set(out.map((e) => e.to)).size === 1; }).map((n) => n.id);
+}
 function ir(body: string, prelude = "", files: Record<string, string> = {}, config?: StepsConfig): StepsIR {
   const out = analyseSource(`${PRELUDE}\n${prelude}\nexport async function main(input: any) {\n${body}\n}`, { files, ...(config ? { config } : {}) });
   for (const w of out.workflows) for (const id of orphans(w)) inlineOrphans.push(`${id} in: ${body.slice(0, 80)}`);
+  for (const w of out.workflows) for (const id of idleDecisions(w)) inlineIdle.push(`${id} in: ${body.slice(0, 80)}`);
   return out;
 }
 function one(body: string, prelude = "", files: Record<string, string> = {}): Workflow {
@@ -858,6 +864,14 @@ section("field: what real code does");
   { const w = one(`try { await charge(1); await ship(1); } catch (e) { if (isCancellation(e)) { await CancellationScope.nonCancellable(async () => { await refund(1); }); } throw e; }`);
     const sc = w.regions.find((r) => r.subtype === "non-cancellable");
     check("samples-8 a non-cancellable scope inside a cancel handler keeps its frame", !!sc && sc.children.some((c) => c.includes("refund")), w.regions.map((r) => [r.label, r.children])); }
+  { const helpers = `function isClean(values: string[]): boolean { if (values.length > 100) return false; for (const v of values) { if (v.length === 0) return false; } return true; }
+function pick(a: number, b: number) { switch (a) { case 1: return b; default: if (b > 2) { return a; } return 0; } }
+async function guarded(n: number) { if (n < 0) return; if (n > 9) { n = 9; } await charge(n); if (n === 3) return; await refund(n); }`;
+    const quiet = one(`const ok = isClean(input.items); const s = input.items.sort((x, y) => pick(x.length, y.length)); await charge(1); if (isClean(s)) { input.items.map((v) => (v.length > 2 ? v : "")); } await ship(1);`, helpers);
+    check("c-1 code with no step draws nothing, through helpers, callbacks and loops", quiet.nodes.map((n) => n.label).join(",") === "Start,Charge,Ship" && quiet.regions.length === 0, toMermaid(quiet));
+    const mixedH = one(`await guarded(input.n); await ship(1);`, helpers);
+    const dec = mixedH.nodes.filter((n) => n.kind === "decision");
+    check("c-1 in a helper with steps, an early return that skips a step stays a decision; a branch that changes no step goes", dec.length === 2 && orphans(mixedH).length === 0, toMermaid(mixedH)); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);
@@ -950,6 +964,10 @@ section("field: what real code does");
   check(`every node of all ${all.workflows.length} field workflows is reachable from the start, or sits in a handler or compensation`, bad.length === 0, bad);
   check("every field diagram passes the Mermaid lint and the schema", all.workflows.every((w) => lintMermaid(toMermaid(w)).length === 0) && validate(JSON.parse(readFileSync(join(pkg, "schema/ir.schema.json"), "utf8")), JSON.parse(toJSON(all))).length === 0, all.workflows.filter((w) => lintMermaid(toMermaid(w)).length > 0).map((w) => lintMermaid(toMermaid(w))));
   check("the invariant holds for every inline workflow in this file", inlineOrphans.length === 0, inlineOrphans);
+  check("no decision in this file has arms that all lead to the same place", inlineIdle.length === 0, inlineIdle);
+  { const bigSrc = `${PRELUDE}\nexport async function main(input: any) { ${Array.from({ length: 900 }, (_, k) => `if (input.a${k}) { await charge(${k}); } else { await refund(${k}); }`).join(" ")} }`;
+    const big = analyseSource(bigSrc);
+    check("a workflow whose Mermaid text is over what Mermaid draws gets a warning that says so", toMermaid(big.workflows[0]!).length > 45000 && big.diagnostics.some((d) => d.severity === "warning" && d.message.includes("maxTextSize")) && !analyseSource(`${PRELUDE}\nexport async function main() { await charge(1); }`).diagnostics.some((d) => d.message.includes("maxTextSize")), big.diagnostics); }
 }
 
 done();
