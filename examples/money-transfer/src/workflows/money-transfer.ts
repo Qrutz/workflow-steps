@@ -5,7 +5,7 @@ import type * as activities from "../activities";
 import type { Transfer } from "../activities";
 import { settle } from "./settle";
 
-const { checkFraud, notifySupport, withdraw, deposit, refund } =
+const { checkFraud, notifySupport, fileComplianceReport, withdraw, deposit, refund } =
   proxyActivities<typeof activities>({ startToCloseTimeout: "1 minute" });
 
 type Review = { approved: boolean };
@@ -19,9 +19,13 @@ export async function moneyTransfer(t: Transfer) {
   const fraud = await checkFraud(t);
   if (t.amount > 10_000 || fraud.risk === "high") {
     await notifySupport(`Review transfer ${t.id}`);
-    const ok = await condition(() => !!review, "2 hours");
+    const ok = await condition(() => !!review, "4 hours");
     if (!ok) throw new ApplicationFailure("No review");
     if (!review!.approved) return "rejected";
+  }
+
+  if (t.amount > 50_000) {
+    await fileComplianceReport(t);
   }
 
   await withdraw(t.from, t.amount, t.id);
