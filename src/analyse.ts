@@ -200,6 +200,8 @@ interface Ctx {
   depth: number;
   /** Walking a catch block: a nonCancellable scope there is the compensation itself. */
   inCatch?: boolean;
+  /** Inside a `try` that has a `catch`: a throw here is caught, it does not fail the run. */
+  inTry?: boolean;
   /** Walking a `switch` case: a `break` leaves the switch. */
   inSwitch?: boolean;
   /** A helper inlined with its parameters bound to this call's arguments: what its calls are depends on the call. */
@@ -2245,6 +2247,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       }
 
       const r = walkStmt(st, ctx.prior === items ? ctx : { ...ctx, prior: items }, items);
+      // A throw that comes after steps in its own block is not a guard: every run that gets here fails. It is drawn.
+      if (r.ends && r.endsBy === "throw" && ts.isThrowStatement(st) && !ctx.inTry && draftsOf(items).length > 0) {
+        const last = items[items.length - 1]!;
+        if (!(last.t === "node" && (last.terminal || last.node.kind === "end"))) items.push(endNode("throw", locOf(st)));
+      }
       if (r.ends) return { items: trimSkips(items), ends: true, endsBy: r.endsBy };
     }
     return { items: trimSkips(items), ends: false };
@@ -2444,7 +2451,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
 
     if (ts.isTryStatement(st)) {
       const from = items.length;
-      const t = walkBlock(st.tryBlock.statements, { ...ctx, scope: newScope(ctx.scope) });
+      const t = walkBlock(st.tryBlock.statements, { ...ctx, scope: newScope(ctx.scope), inTry: ctx.inTry || !!st.catchClause });
       const catchScope = newScope(ctx.scope);
       if (st.catchClause?.variableDeclaration) bindLocal(st.catchClause.variableDeclaration.name, catchScope);
       const onStop = !!st.catchClause && catchesOnlyCancellation(st.catchClause);
@@ -2580,7 +2587,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const d: Draft = { kind: "decision", key: "decision", subtype: "if", label: questionLabel(cond, ctx.scope), labelSource: "derived", detail: conditionText(cond, ctx.scope), loc: dloc };
     return [...pre, makeBranch(d, [
       { id: "yes", label: "yes", seq: armSeq(thenSeq, locOf(st.thenStatement), ctx), key: text(st.thenStatement) },
-      { id: "no", label: "no", seq: armSeq(elseSeq, st.elseStatement ? locOf(st.elseStatement) : locOf(st), ctx), key: st.elseStatement ? text(st.elseStatement) : "" },
+      // `if (ok) { steps } else { throw }`: the else arm is a way the run fails.
+      { id: "no", label: "no", seq: armSeq(elseSeq, st.elseStatement ? locOf(st.elseStatement) : locOf(st), ctx, !!st.elseStatement && thenSeq.items.length > 0 && !ctx.inTry), key: st.elseStatement ? text(st.elseStatement) : "" },
     ])];
   }
 
@@ -2687,7 +2695,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (!fromIfs) trimSoft(s.items, "switch");
       // A case that ends in its own `break` simply ends; one that returns or throws leaves more than the switch.
       const q = !fromIfs && s.ends && s.endsBy === "break" ? { items: s.items, ends: false } : s;
-      return { id: `case${k}`, label: c.label, seq: armSeq(q, node.loc, cctx), key: c.stmts.map((x) => text(x)).join("\n") };
+      // A case of a real switch that only throws is a way the run fails, not a guard.
+      return { id: `case${k}`, label: c.label, seq: armSeq(q, node.loc, cctx, !fromIfs && !ctx.inTry), key: c.stmts.map((x) => text(x)).join("\n") };
     });
     if (fromIfs && !cases.some((c) => /^(else|default)$/.test(c.label))) arms.push({ id: "else", label: "else", seq: { items: [], ends: false }, key: "" });
     if (arms.every((a) => !armMatters(a.seq, ctx))) return [];

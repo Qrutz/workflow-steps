@@ -21,6 +21,7 @@ flowchart TD
     end
     n14{"Verbose set?"}
     n15["Notify support"]
+    n16(["Fail"])
   end
   n1 --> n2
   n2 --> n3
@@ -37,5 +38,7 @@ flowchart TD
   n12 -->|"no"| n14
   n13 --> n14
   n14 -->|"yes"| n15
+  n14 -->|"no"| n16
+  n15 --> n16
   r1 -.->|"on failure"| r3
   classDef unknown stroke-dasharray: 4 3

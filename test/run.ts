@@ -275,7 +275,7 @@ section("try / catch, cancellation scopes, compensation");
   const comp = region(saga, "compensation")[0];
   check("a catch that holds steps is a compensation region", comp?.subtype === "on-error" && comp?.label === "If a step fails", comp);
   check("it points at the try region it guards", !!tryR && comp?.of === tryR.id && saga.nodes.filter((n) => n.region === tryR.id).map((n) => n.label).join() === "Ship,Notify", [tryR, comp]);
-  check("the compensation is not wired into the main line by an edge", saga.edges.every((e) => !e.to.startsWith(comp!.id) || e.from.startsWith(comp!.id)), saga.edges.map((e) => e.id));
+  check("the compensation is not wired into the main line by an edge", saga.edges.every((e) => !e.to.startsWith(comp!.id) || e.from.startsWith(comp!.id) || comp!.children.includes(e.from)), saga.edges.map((e) => e.id));
 
   const stop = one(`try { await charge(1); await ship(1); } catch (err) { if (!isCancellation(err)) throw err; await CancellationScope.nonCancellable(async () => { await refund(1); }); throw err; }`);
   check("a catch that only lets a cancellation through is an on-cancel compensation", region(stop, "compensation")[0]?.subtype === "on-cancel" && region(stop, "scope")[0]?.subtype === "non-cancellable" && region(stop, "scope")[0]?.parent === region(stop, "compensation")[0]!.id && steps(stop).some((n) => n.label === "Refund" && n.region === region(stop, "scope")[0]!.id), stop.regions);
@@ -872,6 +872,16 @@ async function guarded(n: number) { if (n < 0) return; if (n > 9) { n = 9; } awa
     const mixedH = one(`await guarded(input.n); await ship(1);`, helpers);
     const dec = mixedH.nodes.filter((n) => n.kind === "decision");
     check("c-1 in a helper with steps, an early return that skips a step stays a decision; a branch that changes no step goes", dec.length === 2 && orphans(mixedH).length === 0, toMermaid(mixedH)); }
+  { const h = `async function retry(n: number) { for (let k = 0; k < n; k++) { try { return await charge(k); } catch (e) { if (k < n - 1) { await sleep(1000); } } } throw new Error("gave up"); }
+async function route(t: string) { switch (t) { case "a": await ship(1); return 1; case "bad": throw new Error("bad"); default: return 0; } }`;
+    const r = one(`await retry(3); await ship(1);`, h);
+    check("b-1 a retry helper that gives up ends in Fail, it does not carry on", r.nodes.some((n) => n.kind === "end" && n.subtype === "fail") && orphans(r).length === 0, toMermaid(r));
+    const sw = one(`const x = await route(input.t); if (input.ok) { await charge(1); } else { throw new Error("no"); } await refund(1);`, h);
+    check("b-43 a switch case or an else arm that only throws is a Fail end", sw.nodes.filter((n) => n.subtype === "fail").length === 2, toMermaid(sw));
+    const g = one(`const v = await charge(1); if (!v) throw new Error("none"); try { await ship(1); throw new Error("x"); } catch (e) { await refund(1); } await notify(1);`);
+    check("a plain guard and a throw that a catch takes are still not drawn as Fail", !g.nodes.some((n) => n.subtype === "fail"), toMermaid(g));
+    const after = one(`if (input.a) { await charge(1); throw new Error("stop"); } await ship(1);`);
+    check("b-50 a throw after steps in an arm is a Fail end", after.edges.some((e) => after.nodes.find((n) => n.id === e.from)?.name === "charge" && after.nodes.find((n) => n.id === e.to)?.subtype === "fail"), toMermaid(after)); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);
@@ -879,7 +889,7 @@ async function guarded(n: number) { if (n < 0) return; if (n > 9) { n = 9; } awa
   const dead = one(`if (input.old) return legacy(); await ship(1);`, `async function legacy(): Promise<never> { while (true) { await charge(1); } }`);
   check("no End is drawn after a loop that never exits", orphans(dead).length === 0 && !dead.nodes.some((n) => n.kind === "end"), toMermaid(dead));
   const canTry = one(`try { await charge(1); await ship(1); return continueAsNew(); } catch (e) { await refund(1); throw e; }`);
-  check("a try that ends in continue-as-new gets no second End", orphans(canTry).length === 0 && !canTry.nodes.some((n) => n.kind === "end"), toMermaid(canTry));
+  check("a try that ends in continue-as-new gets no second End", orphans(canTry).length === 0 && !canTry.nodes.some((n) => n.kind === "end" && n.label === "End"), toMermaid(canTry));
   i = fld("samples-3-saga-compensation-array-dropped.ts");
   check("samples-3 a saga: compensations pushed to a list are drawn where the list is run", region(wf(i, "openAccount"), "try").length === 1 && region(wf(i, "openAccount"), "compensation").length === 1 && labels(wf(i, "openAccount")).join() === "Create account,Add address,Add client,Clear postal addresses,Remove client" && unknowns(wf(i, "openAccount")).length === 0, mm(i, "openAccount"));
   const lost = one(`const undo: Array<() => Promise<void>> = []; await charge(1); undo.push(() => refund(1)); await ship(1);`);

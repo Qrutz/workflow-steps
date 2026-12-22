@@ -357,6 +357,19 @@
               "via": []
             }
           ]
+        },
+        {
+          "id": "exportDataset/compensation#1/end#1",
+          "kind": "end",
+          "subtype": "fail",
+          "label": "Fail",
+          "labelSource": "derived",
+          "region": "exportDataset/compensation#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 44,
+            "endLine": 44
+          }
         }
       ],
       "regions": [
@@ -433,7 +446,8 @@
           "detail": "the catch block",
           "children": [
             "exportDataset/compensation#1/decision#1",
-            "exportDataset/compensation#1/decision#2"
+            "exportDataset/compensation#1/decision#2",
+            "exportDataset/compensation#1/end#1"
           ],
           "of": "exportDataset/try#1",
           "loc": {
@@ -592,6 +606,20 @@
           "to": "exportDataset/activity:notifySupport#1",
           "arm": "yes",
           "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/compensation#1/decision#2->exportDataset/compensation#1/end#1:no",
+          "from": "exportDataset/compensation#1/decision#2",
+          "to": "exportDataset/compensation#1/end#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/activity:notifySupport#1->exportDataset/compensation#1/end#1",
+          "from": "exportDataset/activity:notifySupport#1",
+          "to": "exportDataset/compensation#1/end#1",
           "kind": "flow"
         }
       ],
