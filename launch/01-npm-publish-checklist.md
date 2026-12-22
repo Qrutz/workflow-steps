@@ -32,7 +32,7 @@ The mechanical ones in one go (the `mcpName` and `name` keep the `io.github.` pr
 perl -pi -e 's/\bOWNER\b/<owner>/g' package.json server.json README.md \
   examples/github/workflow-diff.yml examples/github/workflow-steps.yml \
   examples/github/workflow-diagrams-check.yml test/diff.ts \
-  docs/ci.md   # then fix docs/ci.md line 8 by hand
+  docs/ci.md   # then delete the placeholder paragraph in docs/ci.md (line 10)
 grep -rn OWNER --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=launch .   # expect only what you chose to keep
 ```
 
