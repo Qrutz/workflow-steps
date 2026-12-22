@@ -44,21 +44,21 @@ const PICTURES = [
   { source: "docs/assets/money-transfer-diff.mmd", image: "docs/assets/money-transfer-diff.png" },
 ];
 
-function run(command: string, args: string[], cwd: string): void {
+function run(command: string, args: string[], cwd: string, mayFail = false): void {
   const r = spawnSync(command, args, { cwd, stdio: "inherit" });
-  if (r.status !== 0) { console.error(`render-readme: ${command} ${args.join(" ")} failed`); process.exit(1); }
+  if (r.status !== 0 && !mayFail) { console.error(`render-readme: ${command} ${args.join(" ")} failed`); process.exit(1); }
 }
 
 console.log("1. Generated blocks and .mmd files");
-run(process.execPath, [...process.execArgv, join(pkg, "test/readme.ts"), "--update"], pkg);
+run(process.execPath, [...process.execArgv, join(pkg, "test/readme.ts"), "--update"], pkg, true); // step 3 is the verdict
 
 console.log("\n2. Pictures");
 const scratch = mkdtempSync(join(tmpdir(), "workflow-steps-render-"));
 const recorded: Record<string, string> = {};
 try {
   for (const p of PICTURES) {
-    // -s 2: twice the pixels, for sharp text. -b white: see the note above.
-    const args = ["-q", "-i", join(pkg, p.source), "-o", join(pkg, p.image), "-t", "default", "-b", "white", "-s", "2"];
+    // -s 1.5: more pixels than shown, for sharp text, without a heavy file. -b white: see the note above.
+    const args = ["-q", "-i", join(pkg, p.source), "-o", join(pkg, p.image), "-t", "default", "-b", "white", "-s", "1.5"];
     if (process.env.MMDC_PUPPETEER_CONFIG) args.push("-p", process.env.MMDC_PUPPETEER_CONFIG);
     if (process.env.MMDC) run(process.env.MMDC, args, scratch);
     else run("npx", ["--yes", "-p", MERMAID_CLI, "mmdc", ...args], scratch);

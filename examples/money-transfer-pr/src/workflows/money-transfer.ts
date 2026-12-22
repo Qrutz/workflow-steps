@@ -20,7 +20,7 @@ export async function moneyTransfer(t: Transfer) {
   if (t.amount > 10_000 || fraud.risk === "high") {
     await notifySupport(`Review transfer ${t.id}`);
     const ok = await condition(() => !!review, "4 hours");
-    if (!ok) throw ApplicationFailure.nonRetryable("No review");
+    if (!ok) throw new ApplicationFailure("No review");
     if (!review!.approved) return "rejected";
   }
 

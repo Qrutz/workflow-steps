@@ -13,7 +13,7 @@ flowchart TD
   n11["Withdraw"]
   subgraph r1["Compensated on failure"]
     n12["Deposit"]
-    subgraph r2["Settle"]
+    subgraph r2["Book it and send receipts"]
       n13["Record ledger entry"]
       n14["Receipt to the sender"]
       n15["- Receipt to the recipient"]:::removed

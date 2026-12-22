@@ -11,7 +11,7 @@ flowchart TD
   n9["Withdraw"]
   subgraph r1["Compensated on failure"]
     n10["Deposit"]
-    subgraph r2["Settle"]
+    subgraph r2["Book it and send receipts"]
       n11["Record ledger entry"]
       n12["Receipt to the sender"]
       n13["Receipt to the recipient"]

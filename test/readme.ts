@@ -251,7 +251,7 @@ function withoutCode(text: string): string {
 }
 
 function links(rel: string): void {
-  const text = withoutCode(read(rel)).replace(/`[^`\n]*`/g, "");
+  const text = withoutCode(read(rel)).replace(/<!--[\s\S]*?-->/g, "").replace(/`[^`\n]*`/g, "");
   const bad: string[] = [];
   let n = 0;
   const targets = [...text.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g), ...text.matchAll(/\b(?:src|href)="([^"]+)"/g)].map((m) => m[1]!);
