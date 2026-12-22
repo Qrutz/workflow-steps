@@ -111,7 +111,7 @@ type Item =
   | { t: "branch"; node: Draft; arms: Arm[]; /** A real `switch`: a `break` in an arm leaves it. */ sw?: true }
   /** One inlined function body: a `return` inside it leaves it, not the run. No region of its own. */
   | { t: "frame"; body: Seq }
-  | { t: "group"; c: RDraft; body: Seq; infinite?: boolean }
+  | { t: "group"; c: RDraft; body: Seq; infinite?: boolean; /** Started without `await`: runs beside what follows, which does not wait for it. */ aside?: true }
   | { t: "fork"; c: RDraft; arms: Seq[] }
   | { t: "try"; c: RDraft; body: Seq; lane: { c: RDraft; body: Seq } }
   /** A try with a finally: every way out of `body` (falling off, return, break, continue) passes through `lane`, the finally frame. */
@@ -1603,7 +1603,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (awaited && ts.isIdentifier(e)) {
       const t = triggerWait(e, anchor, ctx); if (t) return [t];
       // `await work`: a promise started earlier is joined here.
-      const p = takePending(e.text, ctx); if (p) return p;
+      const p = takePending(e.text, ctx, true); if (p) return p;
       // `await timer` on an instance of a class: what it waits for is inside the class.
       const c = chainOf(e, ctx.scope);
       if (c && c.root.t === "instance" && c.segs.length === 0 && ctx.wf.honest) {
@@ -1658,15 +1658,17 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   }
 
   /** Steps started without `await` and held in a variable, lifted out of where they were started. */
-  function takePending(name: string, ctx: Ctx): Item[] | null {
+  function takePending(name: string, ctx: Ctx, bare = false): Item[] | null {
     for (let c: Scope | undefined = ctx.scope; c; c = c.parent) {
       const p = c.pending?.get(name);
       if (!p) continue;
       c.pending!.delete(name);
       const at = p.items.map((x) => p.list.indexOf(x));
       if (at.some((i) => i < 0)) return null;
+      // `const work = step(); ..more steps..; await work`: it ran beside those steps. It stays where it started, in the background.
+      if (bare && draftsOf(p.list.slice(Math.max(...at) + 1)).length > 0) return [];
       for (const x of p.items) p.list.splice(p.list.indexOf(x), 1);
-      return p.items;
+      return p.items.flatMap((x) => (x.t === "group" && x.aside ? x.body.items : [x]));
     }
     return null;
   }
@@ -1787,6 +1789,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     };
     const r = within({ items, ends: false });
     return r === true ? null : r;
+  }
+  /** Steps started without `await` and not joined where they start: a frame that says so. What follows does not wait for it. */
+  function aside(items: Item[], at: ts.Node): Extract<Item, { t: "group" }> {
+    return { t: "group", aside: true, c: { kind: "group", subtype: "background", label: "In the background", detail: "started without await; the steps after it do not wait for it", loc: locOf(at), fixedLabel: true }, body: { items, ends: false } };
   }
   function asParallel(it: Extract<Item, { t: "group" }>, race: boolean): void {
     if (it.c.kind !== "loop") return;
@@ -2063,6 +2069,46 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   /** Does a helper hold a step anywhere below it? Used only at the depth limit. */
   // Does this function reach a step, itself or through the helpers it calls? Asked where a
   // helper is not followed, so one that only calls other helpers is still marked.
+  /** Every node drawn for these items, however nested. */
+  function draftsOf(items: Item[], out: Draft[] = []): Draft[] {
+    for (const it of items) {
+      if (it.t === "node") out.push(it.node);
+      else if (it.t === "branch") { out.push(it.node); for (const a of it.arms) draftsOf(a.seq.items, out); }
+      else if (it.t === "fork") for (const a of it.arms) draftsOf(a.items, out);
+      else if (it.t === "group" || it.t === "frame") draftsOf(it.body.items, out);
+      else { draftsOf(it.body.items, out); draftsOf(it.lane.body.items, out); }
+    }
+    return out;
+  }
+  /** `await x`, also under parentheses, `as T`, `!` and `satisfies T`. */
+  function awaitedExpr(e: ts.Expression): boolean {
+    while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e)) e = e.expression;
+    return ts.isAwaitExpression(e);
+  }
+  /** Does this call hand back a promise of the steps it starts? A step, an async function, a scope's `run`, or anything `.then` is called on. */
+  function startsPromise(call: ts.CallExpression, ctx: Ctx): boolean {
+    const s = specOf(call, ctx);
+    if (s?.t === "step") return true;
+    const callee = call.expression;
+    if (ts.isPropertyAccessExpression(callee)) {
+      const inner = unwrapExpr(callee.expression);
+      if (/^(then|catch|finally)$/.test(callee.name.text)) return ts.isCallExpression(inner);
+      if (/^(run|cancellable|nonCancellable|withTimeout)$/.test(callee.name.text)) return true;
+    }
+    const ch = chainOf(callee, ctx.scope);
+    const fn = ch && ch.root.t === "fn" && ch.segs.length === 0 ? ch.root.ref.fn : null;
+    if (!fn || !fn.body) return false;
+    if (fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return true;
+    // Not async: it hands back a promise only if it returns one it started.
+    const r = ts.isBlock(fn.body) ? fn.body.statements.find((x): x is ts.ReturnStatement => ts.isReturnStatement(x) && !!x.expression)?.expression : fn.body;
+    const rx = r ? unwrapExpr(r) : null;
+    return !!rx && ts.isCallExpression(rx) && startsPromise(rx, { ...ctx, scope: newScope(ch!.root.t === "fn" ? ch!.root.ref.scope : ctx.scope) });
+  }
+  /** Real steps (not markers, ends or unknown notes) that can run on their own once started. */
+  function backgroundable(items: Item[]): boolean {
+    const ls = draftsOf(items);
+    return ls.length > 0 && !items.some((x) => x.t === "node" && x.terminal) && ls.every((n) => n.kind !== "end" && n.kind !== "marker" && n.labelSource !== "adapter") && ls.some((n) => n.kind !== "unknown");
+  }
   function fnHasStep(h: FnRef, ctx: Ctx, seen = new Set<ts.Node>()): boolean {
     if (seen.has(h.fn)) return false;
     seen.add(h.fn);
@@ -2197,7 +2243,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
           if (neg) (ctx.scope.negated ??= new Set()).add(d.name.text); else ctx.scope.negated?.delete(d.name.text);
         }
         // Started, not awaited: a later `await`, `Promise.all` or `Promise.race` on the name is where it joins.
-        if (got.length > 0 && !ts.isAwaitExpression(skipParens(d.initializer)) && ts.isCallExpression(init)) (ctx.scope.pending ??= new Map()).set(d.name.text, { list: items, items: got });
+        if (got.length > 0 && !awaitedExpr(d.initializer) && ts.isCallExpression(init)) {
+          const bg = backgroundable(got) && startsPromise(init, ctx) ? [aside(xs.splice(xs.length - got.length), d)] : got;
+          if (bg !== got) xs.push(...bg);
+          (ctx.scope.pending ??= new Map()).set(d.name.text, { list: items, items: bg });
+        }
         // A list of thunks nobody is seen to run.
         const thunks = deferredOf(ctx.scope.b.get(d.name.text));
         if (got.length === 0 && thunks.length > 0 && thunks[0]!.note === undefined && fnHasStep({ fn: thunks[0]!.fn, scope: thunks[0]!.scope, name: "" }, ctx)) {
@@ -2211,8 +2261,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
 
     if (ts.isExpressionStatement(st)) {
-      const got = walkExpr(st.expression, st, ctx);
+      let got = walkExpr(st.expression, st, ctx);
       const ex = unwrapExpr(st.expression);
+      // `notify(x);` or `void notify(x);` with no await: started, never waited for.
+      const bare = ts.isVoidExpression(skipParens(st.expression)) ? unwrapExpr((skipParens(st.expression) as ts.VoidExpression).expression) : ex;
+      if (ts.isCallExpression(bare) && !awaitedExpr(st.expression) && backgroundable(got) && !(ts.isPropertyAccessExpression(bare.expression) && bare.expression.name.text === "push") && startsPromise(bare, ctx)) got = [aside(got, st)];
       if (ts.isBinaryExpression(ex) && ex.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(ex.left)) {
         const ln = got[got.length - 1];
         if (ln && ln.t === "node") ctx.scope.bound.set(ex.left.text, ln.node);
@@ -2308,7 +2361,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       }
       // A body that ends in `break` runs once and goes on.
       if (body.ends && body.endsBy === "break") infinite = false;
-      push([...pre, { t: "group", c: { kind: "loop", subtype, label, detail, loc: locOf(st) }, body: { items: body.items, ends: false }, infinite }]);
+      const loop: Extract<Item, { t: "group" }> = { t: "group", c: { kind: "loop", subtype, label, detail, loc: locOf(st) }, body: { items: body.items, ends: false }, infinite };
+      // A loop that only starts steps and never waits for one runs them side by side.
+      if (!infinite && body.items.length > 0 && body.items.every((x) => x.t === "group" && x.aside)) { loop.body.items = body.items.flatMap((x) => (x as Extract<Item, { t: "group" }>).body.items); asParallel(loop, false); }
+      push([...pre, loop]);
       return { ends: false };
     }
 
@@ -2767,6 +2823,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const swb: Port[] = [];
       const skips: Port[] = [];
       let any = false;
+      const asideExits: Port[] = [];
       for (const it of s.items) {
         if (it.t === "node" && it.node.dead) continue;
         // An End after something that never hands on (an endless loop, arms that all end) is never reached: not drawn.
@@ -2774,11 +2831,16 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const b = layItem(it, parent);
         if (!b.any && b.entries.length === 0) continue;
         if (prev) connect(prev, b.entries);
-        if (!entries) entries = b.entries;
+        // Before the first step that hands on, everything laid is a way in (a background frame, then the main line).
+        if (!prev) entries = [...(entries ?? []), ...b.entries];
+        any = true;
+        // A background frame is a side branch: the main line goes on from where it was.
+        if (it.t === "group" && it.aside) { asideExits.push(...b.exits); continue; }
         prev = b.exits;
         breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb); skips.push(...b.skips);
-        any = true;
       }
+      // Nothing but background frames: what follows can only be drawn after them.
+      if (!prev && asideExits.length > 0) prev = asideExits;
       // A sequence that returns or throws hands nothing on; one that leaves a helper or a switch hands on to what follows that.
       if (s.ends && s.soft === "fn") returns.push(...(prev ?? []));
       if (s.ends && s.soft === "switch") swb.push(...(prev ?? []));

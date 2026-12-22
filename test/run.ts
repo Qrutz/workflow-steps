@@ -808,6 +808,18 @@ section("field: what real code does");
   check("c-9 a catch that carries on flows to what follows the try", edge(wf(i, "swallowWorkflow"), "Record error", "After"), mm(i, "swallowWorkflow"));
   i = fld("samples-9-finally-drawn-as-next-step.ts", "c-11-finally.ts");
   check("samples-9 c-11 a finally block is framed as running on failure too", wf(i, "workThenCleanup").regions.some((r) => r.kind === "group" && r.subtype === "finally") && wf(i, "finallyWorkflow").regions.some((r) => r.subtype === "finally"), wf(i, "workThenCleanup").regions);
+  i = fld("b-6-unawaited-scope-run-drawn-sequential.ts");
+  { const w = wf(i, "workWithWatchdog"); const bg = w.regions.find((r) => r.subtype === "background");
+    check("b-6 a scope started without await is a background frame beside the body", !!bg && edge(w, "Start", "Wait 1 hour") && edge(w, "Start", "Do work") && !edge(w, "Close out", "Do work"), mm(i, "workWithWatchdog")); }
+  i = fld("b-26-unawaited-loop-start-drawn-sequential.ts");
+  check("b-26 a loop that only starts steps is a parallel region", wf(i, "startAllThenWait").regions.some((r) => r.kind === "parallel" && r.label === "For each item, in parallel") && edge(wf(i, "startAllThenWait"), "Do item", "Finish"), mm(i, "startAllThenWait"));
+  i = fld("r2-b-42-unawaited-pool.ts");
+  check("b-42 a hand-written pool is a parallel region, not a background frame", wf(i, "fanOutWorkflow").regions.some((r) => r.kind === "parallel") && !wf(i, "fanOutWorkflow").regions.some((r) => r.subtype === "background"), mm(i, "fanOutWorkflow"));
+  { const w = one(`void charge(1); await ship(2);`); const j = one(`const p = charge(1); await p; await ship(2);`); const k = one(`const p = charge(1); await ship(2); await p;`);
+    check("a step started with void is in the background; the next step does not wait for it", w.regions.some((r) => r.subtype === "background") && w.edges.some((e) => e.from.endsWith("/start") && w.nodes.find((n) => n.id === e.to)?.name === "ship"), toMermaid(w));
+    check("a promise awaited straight away is a plain step", !j.regions.some((r) => r.subtype === "background"), toMermaid(j));
+    check("an awaited step under a cast is a plain step", !one(`const r = (await charge(1)) as number; await ship(r);`).regions.some((r) => r.subtype === "background"), "");
+    check("a promise awaited after other steps ran beside them", k.regions.some((r) => r.subtype === "background"), toMermaid(k)); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);
