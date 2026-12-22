@@ -138,6 +138,8 @@ interface FileInfo {
   host: boolean;
   /** Imports both a workflow module and the worker, activity or testing package. */
   mixed?: boolean;
+  /** Imports the client or testing package, as a value or as a type. */
+  client?: boolean;
 }
 
 /** The call a function body is walked for: its arguments, where they were written, and what they started. */
@@ -305,6 +307,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     let hard = false;
     for (const st of sf.statements) {
       if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier)) {
+        // Even a type-only import of the client says this file talks to one.
+        if (/^@temporalio\/(client|testing)(\/|$)/.test(st.moduleSpecifier.text)) info.client = true;
         if (st.importClause?.isTypeOnly) continue;
         const spec = st.moduleSpecifier.text;
         if (temporalModules.has(spec) || (/^@temporalio\//.test(spec) && !HOST_MODULES.test(spec) && !NEUTRAL_MODULES.test(spec))) info.temporal = true;
@@ -2002,7 +2006,9 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const arg0 = call.arguments[0] ? unwrapExpr(call.arguments[0]) : undefined;
     if (mname && CLIENT_START.has(mname) && arg0 && ts.isIdentifier(arg0)) {
       const f = lookupFn(arg0.text, ctx.scope);
-      if (f && f.scope === f.scope.file.scope && [...f.scope.file.exports.values()].some((x) => "local" in x && x.local === f.name)) return argItems;
+      // Only when the receiver can be a Temporal client: it comes from the client package, or this file imports one. A local wrapper named the same is followed like any other call.
+      const fromClient = !!chain && chain.root.t === "ext" && chain.root.module !== null && /^@temporalio\/(client|testing)(\/|$)/.test(chain.root.module);
+      if (f && (fromClient || ctx.scope.file.client) && f.scope === f.scope.file.scope && [...f.scope.file.exports.values()].some((x) => "local" in x && x.local === f.name)) return argItems;
     }
 
     // `pending.push(step())`: started, joined later (see Promise.all above).

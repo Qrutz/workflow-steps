@@ -849,6 +849,8 @@ section("field: what real code does");
   // Detection
   i = fld("samples-1-client-function-takes-workflow.ts");
   check("samples-1 client code that starts a workflow by reference does not take it over", names(i) === "realWorkflow", names(i));
+  const wrapper = analyseSource(`${PRELUDE}\nexport async function job() { await charge(1); }\nexport async function main(pool: any) { await pool.execute(job); await ship(1); }`).workflows.find((w) => w.name === "main")!;
+  check("a local wrapper with a client-like method name does not lose the steps handed to it", labels(wrapper).includes("Charge") && wrapper.regions.some((r) => r.subtype === "callback"), wrapper.nodes.map((n) => n.label));
   i = fld("c-13-client-start-hides-workflow", "b-4-client-execute-in-test-helper");
   check("c-13 b-4 a client or test file beside the workflows changes nothing", names(i) === "broadcast,startVmWorkflow,stopVmWorkflow", names(i));
   i = fld("c-7-client-handle-result.ts", "b-46-non-temporal-functions-detected.ts", "b-23-early-return-false-positive.ts", "b-70-zero-step-function-reported-as-workflow.ts", "c-5-activity-file-false-positive", "b-47-duplicate-warning-for-non-workflow");
