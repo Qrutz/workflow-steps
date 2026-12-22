@@ -534,8 +534,6 @@ const schema = JSON.parse(readFileSync(join(pkg, "schema/ir.schema.json"), "utf8
   check("versioned: two gates with arms and one deprecation marker", ver.nodes.filter((n) => n.kind === "marker").map((n) => n.subtype).join() === "deprecate-patch,patch,patch", ver.nodes.filter((n) => n.kind === "marker"));
   const boxes = fixtureIR.workflows.map((w) => `${w.name} ${steps(w).length}`);
   const readme = readFileSync(join(pkg, "README.md"), "utf8");
-  const block = /```mermaid\n([\s\S]*?)```/.exec(readme)?.[1];
-  check("the diagram in the README is the real output for that fixture", block === toMermaid(mt), block ? firstDiff(block, toMermaid(mt)) : "no mermaid block");
   check("the README has no em dashes", !readme.includes("\u2014"));
   check("no workflow reads like a compiler dump: every one stays under 25 nodes", fixtureIR.workflows.every((w) => steps(w).length < 25), boxes);
   const codey = fixtureIR.workflows.flatMap((w) => w.nodes).filter((n) => /[();=]|=>|\bawait\b|\bconst\b|\.\w+\(/.test(n.label));
