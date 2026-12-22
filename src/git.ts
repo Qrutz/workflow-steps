@@ -14,8 +14,17 @@ import type { StepsIR } from "./ir.js";
 /** Not a repository, an unknown ref, git missing. The message is one sentence a person can act on. */
 export class GitError extends Error {}
 
+/**
+ * The repository may not be trusted (an agent can point the MCP server at any checkout), and
+ * its config can name programs for git to run. None of the commands below needs one, so turn
+ * off what can: the fsmonitor hook, and fetching missing objects in a partial clone, which
+ * would reach the network and could run a configured ssh command.
+ */
+const SAFE = ["-c", "core.fsmonitor=false"];
+
 function git(cwd: string, args: string[], input?: string): { ok: boolean; out: Buffer; err: string } {
-  const r = spawnSync("git", args, { cwd, ...(input !== undefined ? { input } : {}), maxBuffer: 1 << 30, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" };
+  const r = spawnSync("git", [...SAFE, ...args], { cwd, ...(input !== undefined ? { input } : {}), maxBuffer: 1 << 30, env });
   if (r.error) throw new GitError((r.error as NodeJS.ErrnoException).code === "ENOENT" ? "git is not installed or not on the PATH" : `could not run git: ${r.error.message}`);
   return { ok: r.status === 0, out: r.stdout, err: r.stderr.toString("utf8").trim() };
 }
