@@ -111,7 +111,7 @@ type Item =
   | { t: "branch"; node: Draft; arms: Arm[]; /** A real `switch`: a `break` in an arm leaves it. */ sw?: true }
   /** One inlined function body: a `return` inside it leaves it, not the run. No region of its own. */
   | { t: "frame"; body: Seq }
-  | { t: "group"; c: RDraft; body: Seq; infinite?: boolean; /** Started without `await`: runs beside what follows, which does not wait for it. */ aside?: true; /** A loop whose body always leaves: what follows it is reached only when it runs no round. */ bypass?: true }
+  | { t: "group"; c: RDraft; body: Seq; infinite?: boolean; /** Started without `await`: runs beside what follows, which does not wait for it. */ aside?: true; /** A loop whose body always leaves: what follows it is reached only when it runs no round. */ bypass?: true; /** A callback given as an object member: it runs when its holder calls it, which need not be here. */ handed?: true }
   | { t: "fork"; c: RDraft; arms: Seq[] }
   | { t: "try"; c: RDraft; body: Seq; lane: { c: RDraft; body: Seq } }
   /** A try with a finally: every way out of `body` (falling off, return, break, continue) passes through `lane`, the finally frame. */
@@ -493,7 +493,15 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
             scope.b.set(el.name.text, init && !el.dotDotDotToken ? { k: "const", expr: computed ? elementOf(init, computed) : memberOf(init, prop), scope } : { k: "local" });
           }
         } else if (ts.isArrayBindingPattern(d.name)) {
-          for (const el of d.name.elements) if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) scope.b.set(el.name.text, { k: "local" });
+          // `const [a, b] = await Promise.all([x(), y()])` or `= [x(), y()]`: each name stands for the element at its place.
+          let src = d.initializer ? unwrapExpr(d.initializer) : undefined;
+          if (src && ts.isCallExpression(src) && /^Promise\.(all|allSettled)$/.test(src.expression.getText()) && src.arguments[0]) src = unwrapExpr(src.arguments[0]);
+          const els = src && ts.isArrayLiteralExpression(src) && !src.elements.some((x) => ts.isSpreadElement(x)) ? src.elements : null;
+          d.name.elements.forEach((el, k) => {
+            if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name)) return;
+            const from = els && !el.dotDotDotToken ? els[k] : undefined;
+            scope.b.set(el.name.text, from && !ts.isOmittedExpression(from) ? { k: "const", expr: unwrapExpr(from), scope } : { k: "local" });
+          });
         }
       }
     }
@@ -1725,7 +1733,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (!f || !(ts.isMethodDeclaration(f) || ts.isArrowFunction(f) || ts.isFunctionExpression(f) || ts.isFunctionDeclaration(f)) || ctx.inline.has(f)) continue;
       const ref = ts.isShorthandPropertyAssignment(p) ? lookupFn(p.name.text, ctx.scope)! : { fn: f, scope: ctx.scope, name: p.name.text };
       const body = bodySeq(ref, { ...ctx, inline: new Set([...ctx.inline, f]) }, true);
-      if (body.items.length > 0) out.push({ t: "group", c: { kind: "group", subtype: "callback", label: `When ${words(p.name.text)} is called`, detail: "a callback handed over: runs if and when the callee calls it", loc: locOf(p), fixedLabel: true }, body: { items: body.items, ends: false } });
+      if (body.items.length > 0) out.push({ t: "group", c: { kind: "group", subtype: "callback", label: `When ${words(p.name.text)} is called`, detail: "a callback handed over: runs if and when the callee calls it", loc: locOf(p), fixedLabel: true }, body: { items: body.items, ends: false }, handed: true });
     }
     return out;
   }
@@ -2272,6 +2280,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const init = unwrapExpr(d.initializer);
         if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) continue;
         const got = walkExpr(d.initializer, st, ctx);
+        // `const tool = define({ execute: async () => step() })`: built here, run later by whoever holds it. A side frame, not a step on the way.
+        if (!awaitedExpr(d.initializer)) for (const g of got) if (g.t === "group" && g.handed) g.aside = true;
         xs.push(...got);
         const lastNode = got[got.length - 1];
         if (!ts.isIdentifier(d.name)) continue;
@@ -2304,6 +2314,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (ts.isExpressionStatement(st)) {
       let got = walkExpr(st.expression, st, ctx);
       const ex = unwrapExpr(st.expression);
+      if (!awaitedExpr(st.expression)) for (const g of got) if (g.t === "group" && g.handed) g.aside = true;
       // `notify(x);` or `void notify(x);` with no await: started, never waited for.
       const bare = ts.isVoidExpression(skipParens(st.expression)) ? unwrapExpr((skipParens(st.expression) as ts.VoidExpression).expression) : ex;
       if (ts.isCallExpression(bare) && !awaitedExpr(st.expression) && backgroundable(got) && !(ts.isPropertyAccessExpression(bare.expression) && bare.expression.name.text === "push") && startsPromise(bare, ctx)) got = [aside(got, st)];
@@ -2408,7 +2419,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const lb = leaves ? armSeq(body, locOf(st), ctx, true) : body;
       const loop: Extract<Item, { t: "group" }> = { t: "group", c: { kind: "loop", subtype, label, detail, loc: locOf(st) }, body: leaves ? { ...lb, items: lb.items } : { items: body.items, ends: false }, infinite, ...(leaves && !infinite ? { bypass: true as const } : {}) };
       // A loop that only starts steps and never waits for one runs them side by side.
-      if (!infinite && body.items.length > 0 && body.items.every((x) => x.t === "group" && x.aside)) { loop.body.items = body.items.flatMap((x) => (x as Extract<Item, { t: "group" }>).body.items); asParallel(loop, false); }
+      if (!infinite && body.items.length > 0 && body.items.every((x) => x.t === "group" && x.aside && x.c.subtype === "background")) { loop.body.items = body.items.flatMap((x) => (x as Extract<Item, { t: "group" }>).body.items); asParallel(loop, false); }
       push([...pre, loop]);
       return { ends: false };
     }

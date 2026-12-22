@@ -839,6 +839,15 @@ section("field: what real code does");
     check("samples-7 no node is cut off by a loop that returns", orphans(w).length === 0 && orphans(h).length === 0, [orphans(w), orphans(h)]); }
   { const act = (mod: string) => analyseSource(`import { Thing } from "${mod}";\nexport async function chargeCard(id: string) { const t = new Thing(); await new Promise((r) => setTimeout(r, 1000)); return id; }`).workflows.length;
     check("samples-3 a /client, /worker or /activity subpath of a Temporal package is host code: no workflow, no timer from setTimeout", act("@temporalio/workflow-streams/client") === 0 && act("@temporalio/some-plugin/worker") === 0 && act("@temporalio/some-plugin/activities") === 0 && act("@temporalio/workflow-streams") === 1, [act("@temporalio/workflow-streams/client"), act("@temporalio/some-plugin/worker"), act("@temporalio/workflow-streams")]); }
+  { const w = analyseSource(`import * as wf from "@temporalio/workflow";\ndeclare const service: any;\nconst nexus = wf.createNexusServiceClient({ service, endpoint: "ep" });\nexport async function main() { const [first, , third] = await Promise.all([nexus.startOperation("bill", {}), wf.sleep(1), nexus.startOperation("ship", {})]); await first.result(); await third.result(); }`).workflows[0]!;
+    const waits = w.nodes.filter((n) => n.kind === "wait").map((n) => `${n.label}:${n.subtype}`).join(",");
+    check("samples-2 a handle destructured from Promise.all keeps what it is a handle of", waits === "Wait for bill:nexus-result,Wait for ship:nexus-result", waits); }
+  { const src = (reg: string) => `import { Agent } from "some-agent-sdk";\nimport { proxyActivities } from "@temporalio/workflow";\nconst { lookUp, save } = proxyActivities<any>({ startToCloseTimeout: "1m" });\nexport async function main(p: string) { const agent = new Agent({}); ${reg} await save(p); const out = await agent.run(p); return out; }`;
+    for (const [how, reg] of [["a const", `const t = { name: "x", handler: async (q: string) => lookUp(q) }; const reg = agent.define({ name: "look", onCall: async (q: string) => lookUp(q) });`], ["a statement", `agent.addTool({ name: "look", onCall: async (q: string) => lookUp(q) });`]] as const) {
+      const w = analyseSource(src(reg)).workflows[0]!;
+      const id = (n: string) => w.nodes.find((x) => x.name === n)?.id;
+      check(`samples-5 a callback handed over in ${how} is a side frame, not a step before the next one`, !!id("lookUp") && !w.edges.some((e) => e.from === id("lookUp") && e.to === id("save")) && w.edges.some((e) => e.from.endsWith("/start") && e.to === id("save")) && orphans(w).length === 0, toMermaid(w));
+    } }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);
