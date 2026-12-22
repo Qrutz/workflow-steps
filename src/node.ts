@@ -4,6 +4,7 @@
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -35,18 +36,28 @@ export function fsHost(tsconfigPath?: string): Host {
   return { readFile, resolveModule };
 }
 
-const SKIP_DIR = new Set(["node_modules", "dist", "build", "lib", "out", "coverage", ".git"]);
+/** Not walked into: dependencies, build output, tests. Hidden directories are skipped too. */
+const SKIP_DIR = new Set(["node_modules", "dist", "build", "out", "coverage", "test", "tests", "__tests__", "__mocks__"]);
+const SOURCE = /\.(ts|tsx|mts|cts)$/;
+const SKIP_FILE = /\.d\.[cm]?ts$|\.(test|spec)\.[cm]?tsx?$/;
 
-/** Files and directories as a list of source files. A directory is walked; tests and declarations are skipped. */
+const isFile = (p: string) => { try { return statSync(p).isFile(); } catch { return false; } };
+
+/**
+ * Files and directories as a list of source files. A directory is walked; declarations,
+ * tests, dependencies, build output and hidden directories are skipped, and symlinked
+ * directories are not followed. A file given by name is always kept.
+ */
 export function findEntries(paths: string[], cwd = process.cwd()): string[] {
   const out: string[] = [];
   const walk = (dir: string) => {
-    for (const name of readdirSync(dir).sort()) {
-      const p = join(dir, name);
-      const st = statSync(p);
-      if (st.isDirectory()) { if (!SKIP_DIR.has(name) && !name.startsWith(".")) walk(p); continue; }
-      if (!/\.(ts|tsx|mts|cts)$/.test(name) || /\.d\.[cm]?ts$/.test(name) || /\.(test|spec)\.[cm]?tsx?$/.test(name)) continue;
-      out.push(slash(p));
+    let list: Dirent[];
+    try { list = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const d of list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const p = join(dir, d.name);
+      if (d.isDirectory()) { if (!SKIP_DIR.has(d.name) && !d.name.startsWith(".")) walk(p); continue; }
+      if (!SOURCE.test(d.name) || SKIP_FILE.test(d.name)) continue;
+      if (d.isFile() || (d.isSymbolicLink() && isFile(p))) out.push(slash(p));
     }
   };
   for (const given of paths) {
@@ -55,6 +66,56 @@ export function findEntries(paths: string[], cwd = process.cwd()): string[] {
     if (statSync(p).isDirectory()) walk(p); else out.push(slash(p));
   }
   return out;
+}
+
+const IMPORT = /\b(?:from|import|require)\s*\(?\s*["']([^"'\n]+)["']/g;
+
+/**
+ * The modules that mark a file as Temporal code: every `@temporalio/*` package, plus the
+ * wrapper modules a config names. Undefined when a config rule can match a call from any
+ * module; then every file has to be analysed.
+ */
+export function temporalModules(config?: StepsConfig): string[] | undefined {
+  const modules = ["@temporalio", ...(config?.temporalModules ?? [])];
+  for (const rule of config?.rules ?? []) {
+    if (typeof rule.match === "function" || !rule.match.import) return undefined;
+    modules.push(...[rule.match.import].flat());
+  }
+  return modules;
+}
+
+/**
+ * The files that can hold a workflow step: those that import one of `modules` (or a subpath
+ * of one), directly or through relative imports (and tsconfig aliases, when the host resolves them). This is a
+ * text scan, so a big directory costs one read per file instead of a parse.
+ */
+export function filesImporting(files: string[], modules: string[], host: Host): string[] {
+  const deps = new Map<string, string[]>();
+  const hits = new Set<string>();
+  const resolveRelative = (spec: string, from: string): string | undefined => {
+    const base = slash(join(dirname(from), spec));
+    const bare = base.replace(/\.(js|mjs|cjs|jsx)$/, "");
+    return [base, `${bare}.ts`, `${bare}.tsx`, `${bare}.mts`, `${bare}.cts`, `${base}/index.ts`, `${base}/index.tsx`]
+      .find((p) => SOURCE.test(p) && host.readFile(p) !== undefined);
+  };
+  const queue = [...files];
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    if (deps.has(file)) continue;
+    const list: string[] = [];
+    deps.set(file, list);
+    for (const m of (host.readFile(file) ?? "").matchAll(IMPORT)) {
+      const spec = m[1]!;
+      if (modules.some((mod) => spec === mod || spec.startsWith(`${mod}/`))) { hits.add(file); continue; }
+      const target = spec.startsWith(".") ? resolveRelative(spec, file) : host.resolveModule?.(spec, file);
+      if (target) { list.push(target); queue.push(target); }
+    }
+  }
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [file, list] of deps) if (!hits.has(file) && list.some((d) => hits.has(d))) { hits.add(file); grew = true; }
+  }
+  return files.filter((f) => hits.has(f));
 }
 
 export interface AnalyseFilesOptions {
@@ -74,9 +135,16 @@ export function analyseFiles(opts: AnalyseFilesOptions): StepsIR {
   const cwd = opts.cwd ?? process.cwd();
   const project = opts.project ? resolve(cwd, opts.project) : undefined;
   if (project && !existsSync(project)) throw new Error(`no such tsconfig: ${opts.project}`);
+  const host = fsHost(project);
+  const modules = temporalModules(opts.config);
+  // A file given by name is analysed. A directory is narrowed to the files that reach Temporal.
+  const entries = opts.paths.flatMap((p) => {
+    const found = findEntries([p], cwd);
+    return modules && statSync(resolve(cwd, p)).isDirectory() ? filesImporting(found, modules, host) : found;
+  });
   return analyseProject({
-    entries: findEntries(opts.paths, cwd),
-    host: fsHost(project),
+    entries,
+    host,
     root: slash(resolve(cwd, opts.root ?? ".")),
     ...(opts.workflows ? { workflows: opts.workflows } : {}),
     ...(opts.config ? { config: opts.config } : {}),
@@ -104,3 +172,7 @@ export async function loadConfig(file: string, cwd = process.cwd()): Promise<Ste
   if (!config || typeof config !== "object") throw new Error(`${file} has no default export that is a config object`);
   return config as StepsConfig;
 }
+
+export { checkOutputs, FORMATS, isGenerated, markdownSection, outputFiles, writeOutputs } from "./outputs.js";
+export type { FileReport, FileStatus, OutputFile, OutputFormat, OutputOptions } from "./outputs.js";
+export { toHtml } from "./html.js";

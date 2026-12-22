@@ -1,45 +1,67 @@
 /** `workflow-steps <files or dirs...>`: analyse, print or write, and the checks. */
 
-import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { check } from "../check.js";
+import type { CheckResult } from "../check.js";
+import { toHtml } from "../html.js";
 import { toJSON, toMermaid } from "../mermaid.js";
-import { analyseFiles, loadConfig } from "../node.js";
-import type { StepsIR, Workflow } from "../ir.js";
+import { analyseFiles, findEntries, loadConfig } from "../node.js";
+import { checkOutputs, FORMATS, markdownSection, outputFiles, writeOutputs } from "../outputs.js";
+import type { FileReport, OutputFormat } from "../outputs.js";
 import { parseArgs, UsageError } from "./args.js";
 import type { Io } from "./args.js";
 
 export const ANALYSE_HELP = `  workflow-steps <files or dirs...> [options]
 
-  --format <json|mermaid|markdown>  Output format. Default json.
-  --out <dir>                       Write one file per workflow instead of printing.
+  --format <mermaid|json|markdown|html>  Output format. Default mermaid.
+  --json                            Same as --format json. With --out or --strict: a JSON report on stdout.
+  --out <dir>                       Write one file per workflow (html: one index.html) instead of printing.
+  --check                           With --out: write nothing, exit 1 when a file there is stale.
+  --strict                          Exit 1 when a workflow has unknown steps.
+  --max-unknown <n>                 Unknown steps allowed per workflow. Implies --strict. Default 0.
+  --max-unlabeled <n>               Activities and children with a derived label allowed. Implies --strict.
   --workflow <name>                 Only this workflow function. Repeatable.
   --project <tsconfig.json>         Follow tsconfig "paths" aliases when resolving helpers.
   --config <file>                   Adapter rules for a wrapper SDK (.json, .js, .mjs, .ts).
   --direction <TD|LR>               Mermaid flow direction. Default TD.
   --details                         Mermaid: add each node's detail line.
   --no-sites                        Leave call-site offsets out of the JSON.
-  --check                           Exit 1 when a workflow has unknown nodes (CI).
-  --max-unknown <n>                 Unknown nodes allowed per workflow with --check. Default 0.
-  --max-unlabeled <n>               Activities and children with a derived label allowed. Default: no limit.
 `;
 
 const VALUE_FLAGS = new Set(["format", "out", "workflow", "project", "config", "direction", "max-unknown", "max-unlabeled"]);
+const BOOLEAN_FLAGS = new Set(["json", "check", "strict", "details", "no-sites", "help"]);
 
-const fileSafe = (name: string) => name.replace(/[^A-Za-z0-9_.-]+/g, "-");
-
-function markdown(wf: Workflow, opts: { direction?: "TD" | "LR"; details?: boolean }): string {
-  return `## ${wf.name}\n\n${wf.title ? `${wf.title}.\n\n` : ""}\`\`\`mermaid\n${toMermaid(wf, opts)}\`\`\`\n`;
+/** `--json` with `--out` or `--strict`: stdout is this, the contract in docs/cli.md. */
+interface Report {
+  ok: boolean;
+  workflows: string[];
+  files?: Array<{ path: string; status: FileReport["status"] }>;
+  fix?: string;
+  strict?: CheckResult;
 }
 
+const slash = (p: string) => p.replace(/\\/g, "/");
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const shellQuote = (a: string) => (/^[\w./:=@%+,-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`);
+
 export async function runAnalyse(argv: string[], io: Io): Promise<number> {
-  const args = parseArgs(argv, VALUE_FLAGS);
+  const args = parseArgs(argv, VALUE_FLAGS, BOOLEAN_FLAGS);
   const flag = (n: string) => args.flags.get(n)?.[0];
-  if (args._.length === 0) throw new UsageError("give at least one file or directory");
-  const format = flag("format") ?? "json";
-  if (!["json", "mermaid", "markdown"].includes(format)) throw new UsageError(`unknown --format ${format} (json, mermaid, markdown)`);
+  const has = (n: string) => args.flags.has(n);
+  if (args._.length === 0) throw new UsageError("give at least one file or directory, for example: workflow-steps src/workflows");
+  const format = (flag("format") ?? (has("json") ? "json" : "mermaid")) as OutputFormat;
+  if (!FORMATS.includes(format)) throw new UsageError(`unknown --format ${format} (mermaid, json, markdown, html)`);
   const direction = (flag("direction") ?? "TD").toUpperCase();
   if (direction !== "TD" && direction !== "LR") throw new UsageError("--direction is TD or LR");
+  const outDir = flag("out");
+  if (has("check") && !outDir) throw new UsageError("--check compares the files in a directory, so it needs --out <dir> (to fail on unknown steps, use --strict)");
+  const num = (n: string) => { const v = flag(n); if (v === undefined) return undefined; const x = Number(v); if (!Number.isInteger(x) || x < 0) throw new UsageError(`--${n} needs a whole number`); return x; };
+  const maxUnknown = num("max-unknown");
+  const maxUnlabeled = num("max-unlabeled");
+  const strict = has("strict") || maxUnknown !== undefined || maxUnlabeled !== undefined;
+  const report = has("json") && (outDir !== undefined || strict);
+  if (has("json") && !report && format !== "json") throw new UsageError(`--json prints the step graph as JSON, so it cannot be combined with --format ${format} unless --out or --strict is given`);
+
   const config = flag("config") ? await loadConfig(flag("config")!, io.cwd) : undefined;
   const ir = analyseFiles({
     paths: args._,
@@ -47,37 +69,62 @@ export async function runAnalyse(argv: string[], io: Io): Promise<number> {
     ...(flag("project") ? { project: flag("project")! } : {}),
     ...(args.flags.get("workflow")?.length ? { workflows: args.flags.get("workflow")! } : {}),
     ...(config ? { config } : {}),
-    sites: !args.flags.has("no-sites"),
+    sites: !has("no-sites"),
   });
   for (const d of ir.diagnostics) io.err(`${d.severity}: ${d.message}${d.file ? ` (${d.file}${d.line ? `:${d.line}` : ""})` : ""}\n`);
-  if (ir.workflows.length === 0) io.err("no workflows found: an exported async function with at least one step is a workflow\n");
+  if (ir.workflows.length === 0) io.err(noWorkflowsHint(args._, io.cwd));
 
-  const mopts = { direction: direction as "TD" | "LR", details: args.flags.has("details") };
-  const outDir = flag("out");
+  const result: Report = { ok: ir.workflows.length > 0 || !(has("check") || strict), workflows: ir.workflows.map((w) => w.name) };
+  const mopts = { direction: direction as "TD" | "LR", details: has("details") };
   if (outDir) {
-    mkdirSync(resolve(io.cwd, outDir), { recursive: true });
-    for (const wf of ir.workflows) {
-      const one: StepsIR = { ...ir, workflows: [wf] };
-      const [ext, text] = format === "json" ? ["json", toJSON(one)] : format === "mermaid" ? ["mmd", toMermaid(wf, mopts)] : ["md", markdown(wf, mopts)];
-      const file = join(resolve(io.cwd, outDir), `${fileSafe(wf.name)}.${ext}`);
-      writeFileSync(file, text);
-      io.err(`wrote ${file}\n`);
+    const files = outputFiles(ir, { format, ...mopts });
+    const dir = resolve(io.cwd, outDir);
+    const shown = (name: string) => slash(join(outDir, name));
+    const prune = !args.flags.has("workflow"); // with --workflow, other workflows' files are not leftovers
+    const done = has("check") ? checkOutputs(dir, files, format, prune) : writeOutputs(dir, files, format, prune);
+    result.files = done.map((f) => ({ path: shown(f.name), status: f.status }));
+    if (has("check")) {
+      const stale = done.filter((f) => f.status !== "unchanged");
+      for (const f of stale) io.err(`stale  ${shown(f.name)}: ${f.status === "leftover" ? "no workflow produces it any more" : f.status}\n`);
+      if (stale.length > 0) {
+        result.ok = false;
+        result.fix = `npx workflow-steps ${argv.filter((a) => a !== "--check").map(shellQuote).join(" ")}`;
+        io.err(`${count(stale.length, "stale file")} in ${slash(outDir)}. To update, run: ${result.fix}\n`);
+      } else io.err(`${count(done.length, "file")} in ${slash(outDir)} ${done.length === 1 ? "is" : "are"} up to date\n`);
+    } else {
+      for (const f of done) if (f.status !== "unchanged") io.err(`${f.status} ${shown(f.name)}\n`);
+      const unchanged = done.filter((f) => f.status === "unchanged").length;
+      if (unchanged > 0) io.err(`${count(unchanged, "file")} unchanged in ${slash(outDir)}\n`);
     }
-  } else if (format === "json") io.out(toJSON(ir));
-  else if (format === "markdown") io.out(ir.workflows.map((wf) => markdown(wf, mopts)).join("\n"));
-  else io.out(ir.workflows.map((wf) => `%% workflow: ${wf.name}\n${toMermaid(wf, mopts)}`).join("\n"));
+  } else if (!report) {
+    if (format === "json") io.out(toJSON(ir));
+    else if (format === "markdown") io.out(ir.workflows.map((wf) => markdownSection(wf, mopts)).join("\n"));
+    else if (format === "html") io.out(toHtml(ir, mopts));
+    else io.out(ir.workflows.map((wf) => `%% workflow: ${wf.name}\n${toMermaid(wf, mopts)}`).join("\n"));
+  }
 
-  if (args.flags.has("check")) {
-    const num = (n: string) => { const v = flag(n); if (v === undefined) return undefined; const x = Number(v); if (!Number.isInteger(x) || x < 0) throw new UsageError(`--${n} needs a whole number`); return x; };
-    const maxUnknown = num("max-unknown");
-    const maxUnlabeled = num("max-unlabeled");
+  if (strict) {
     const res = check(ir, { ...(maxUnknown !== undefined ? { maxUnknown } : {}), ...(maxUnlabeled !== undefined ? { maxUnlabeled } : {}) });
     for (const w of res.workflows) {
       io.err(`${w.ok ? "ok  " : "FAIL"} ${w.name}: ${w.steps} steps, ${w.unknown.length} unknown, ${w.unlabeled.length} unlabeled\n`);
       for (const u of w.unknown) io.err(`       unknown    ${u.loc.file}:${u.loc.line}  ${u.label}: ${u.reason}\n`);
       if (!w.ok && maxUnlabeled !== undefined) for (const u of w.unlabeled) io.err(`       unlabeled  ${u.loc.file}:${u.loc.line}  ${u.label}\n`);
     }
-    if (ir.workflows.length === 0 || !res.ok) return 1;
+    result.strict = res;
+    if (!res.ok) result.ok = false;
   }
-  return 0;
+  if (report) io.out(`${JSON.stringify(result, null, 2)}\n`);
+  return result.ok ? 0 : 1;
+}
+
+/** What to say when nothing was found: what counts, and where to point the tool. */
+function noWorkflowsHint(paths: string[], cwd: string): string {
+  const files = findEntries(paths, cwd).length;
+  const where = paths.join(", ");
+  if (files === 0) return `no TypeScript files found in ${where}. Dependencies, build output, tests and hidden directories are skipped.\n`;
+  return `no workflows found in ${count(files, "TypeScript file")} in ${where}.
+A workflow is an exported async function that calls Temporal's workflow API: activities from proxyActivities, executeChild, sleep or condition.
+In a directory, files that import nothing from @temporalio (directly or through a relative import) are skipped.
+Point the tool at your workflow code, for example: npx workflow-steps src/workflows
+`;
 }
