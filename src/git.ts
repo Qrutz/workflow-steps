@@ -16,14 +16,17 @@ export class GitError extends Error {}
 
 /**
  * The repository may not be trusted (an agent can point the MCP server at any checkout), and
- * its config can name programs for git to run. None of the commands below needs one, so turn
- * off what can: the fsmonitor hook, and fetching missing objects in a partial clone, which
- * would reach the network and could run a configured ssh command.
+ * its config can name programs for git to run. None of the reading commands below needs one,
+ * so turn off what can: the fsmonitor hook, and git fetching missing objects by itself.
+ *
+ * A partial clone (`--filter=blob:none`) does not hold old file contents, so reading a
+ * commit needs one fetch. That fetch is made on purpose, once, in `snapshot`, and only when
+ * the caller allowed it: the command line does, the MCP server and the library default do not.
  */
 const SAFE = ["-c", "core.fsmonitor=false"];
 
-function git(cwd: string, args: string[], input?: string): { ok: boolean; out: Buffer; err: string } {
-  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" };
+function git(cwd: string, args: string[], input?: string, network = false): { ok: boolean; out: Buffer; err: string } {
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", ...(network ? {} : { GIT_NO_LAZY_FETCH: "1" }) };
   const r = spawnSync("git", [...SAFE, ...args], { cwd, ...(input !== undefined ? { input } : {}), maxBuffer: 1 << 30, env });
   if (r.error) throw new GitError((r.error as NodeJS.ErrnoException).code === "ENOENT" ? "git is not installed or not on the PATH" : `could not run git: ${r.error.message}`);
   return { ok: r.status === 0, out: r.stdout, err: r.stderr.toString("utf8").trim() };
@@ -34,13 +37,16 @@ export interface Repo {
   root: string;
   /** Where `cwd` is inside it: "" at the top, else "packages/app/". */
   prefix: string;
+  /** May git fetch file contents that a partial clone does not hold. */
+  fetch: boolean;
 }
 
-export function openRepo(cwd: string): Repo {
+/** `fetch`: allow one fetch of file contents when the repository is a partial clone. Default false. */
+export function openRepo(cwd: string, options: { fetch?: boolean } = {}): Repo {
   const r = git(cwd, ["rev-parse", "--show-toplevel", "--show-prefix"]);
-  if (!r.ok) throw new GitError(`not a git repository: ${cwd}. --base and --head read commits; to compare two directories use --before and --after.`);
+  if (!r.ok) throw new GitError(`not a git repository: ${cwd}. --base and --head read commits from the repository that holds this directory; to compare two directories outside git use --before and --after.`);
   const [root = "", prefix = ""] = r.out.toString("utf8").split("\n");
-  return { root: root.replace(/\\/g, "/"), prefix };
+  return { root: root.replace(/\\/g, "/"), prefix, fetch: options.fetch === true };
 }
 
 /** A path as given on the command line, relative to the top of the repository. Undefined when it points outside. */
@@ -106,9 +112,28 @@ export function snapshot(repo: Repo, ref: string, commit = resolveCommit(repo, r
     if (m) blobs.set(m[3]!, m[2]!);
   }
   const cache = new Map<string, string | undefined>();
+  /**
+   * A partial clone holds commits and trees and leaves file contents on the remote until
+   * they are needed. Find which of the wanted files are not here and get them in one fetch,
+   * the way git itself would, or say exactly why not.
+   */
+  const ensure = (want: string[]): void => {
+    const present = git(repo.root, ["cat-file", "--batch-check"], want.map((p) => `${blobs.get(p)}\n`).join(""));
+    const lines = present.out.toString("utf8").split("\n");
+    const missing = want.filter((_, i) => lines[i]?.endsWith(" missing"));
+    if (missing.length === 0) return;
+    const what = `${missing.length === 1 ? `the contents of ${missing[0]}` : `the contents of ${missing.length} files (${missing[0]} and others)`} at ${ref}`;
+    const remote = /^remote\.([\w./-]+)\.promisor true$/m.exec(git(repo.root, ["config", "--get-regexp", "^remote\\..*\\.promisor$"]).out.toString("utf8"))?.[1];
+    if (!remote || remote.startsWith("-")) throw new GitError(`cannot read ${what}: the objects are not in this repository and it has no remote to get them from. Run "git fsck" to see what is missing.`);
+    const why = `this is a partial clone (made with --filter), so old file contents stay on the remote "${remote}" until they are asked for`;
+    if (!repo.fetch) throw new GitError(`cannot read ${what}: ${why}, and fetching is turned off here. Download them first, then run this again: git -C "${repo.root}" archive --format=tar --output=/dev/null ${commit}`);
+    const fetched = git(repo.root, ["-c", "fetch.negotiationAlgorithm=noop", "fetch", remote, "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin"], missing.map((p) => `${blobs.get(p)}\n`).join(""), true);
+    if (!fetched.ok) throw new GitError(`cannot read ${what}: ${why}, and fetching them failed (${fetched.err.split("\n").pop() || "git fetch failed"}). Check that "${remote}" can be reached, then run this again.`);
+  };
   const preload = (paths: string[]): void => {
     const want = paths.filter((p) => blobs.has(p) && !cache.has(p));
     if (want.length === 0) return;
+    ensure(want);
     const r = git(repo.root, ["cat-file", "--batch"], want.map((p) => `${blobs.get(p)}\n`).join(""));
     if (!r.ok) throw new GitError(`could not read files of ${ref}: ${r.err}`);
     // Per object: "<sha> blob <size>\n", then exactly <size> bytes, then "\n".
@@ -186,11 +211,13 @@ export interface AnalyseRefOptions {
   project?: string;
   config?: StepsConfig;
   sites?: boolean;
+  /** In a partial clone, let git fetch the file contents it does not hold. Default false: nothing reaches the network. */
+  fetch?: boolean;
 }
 
 /** Analyse the workflows of one commit without checking it out. File paths in the result are relative to the top of the repository. */
 export function analyseRef(opts: AnalyseRefOptions): { ir: StepsIR; commit: string; missing: string[] } {
-  const repo = openRepo(opts.cwd ?? process.cwd());
+  const repo = openRepo(opts.cwd ?? process.cwd(), { fetch: opts.fetch === true });
   const snap = snapshot(repo, opts.ref);
   const entries: string[] = [];
   const missing: string[] = [];

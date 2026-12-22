@@ -5,7 +5,24 @@ Two uses, both for GitHub Actions, both through the action in this repository (`
 1. **Stale check.** Fail the build when the diagrams committed to the repository no longer match the code.
 2. **Pull request diff.** One comment on the pull request that says what changed in each workflow, in words and as a picture, and is kept up to date as commits arrive.
 
-Copy-paste workflows are in [`examples/github/`](../examples/github). Replace `OWNER/workflow-steps` with the repository this action is published from.
+Copy-paste workflows are in [`examples/github/`](../examples/github).
+
+`OWNER/workflow-steps` on this page is a placeholder. The repository is not published yet, so `uses: OWNER/workflow-steps@v0` does not resolve to anything today. Once it is published, replace `OWNER` with the account it is published under. Until then use the plain commands, which need only the npm package.
+
+## The shortest way: one step, no action
+
+The stale check is a single step:
+
+```yaml
+- uses: actions/checkout@v4
+- run: npx --yes workflow-steps@0.1.0 src/workflows --out docs/workflows --check
+```
+
+Nothing is written. The files that would be written are compared with the committed ones, and the step fails when one is missing or different. To fix a failure, run the same command without `--check` and commit the result.
+
+Pin the version, as above, and use the same version locally. The output of a newer version can differ in a label or a shape, and the check compares bytes: with an unpinned version the build can fail on a day when nobody touched a workflow.
+
+The pull request comment without the action is [`examples/github/workflow-diff-without-action.yml`](../examples/github/workflow-diff-without-action.yml): `npx` and `gh api` in one step.
 
 ## The pull request diff
 
@@ -47,7 +64,7 @@ The job needs `pull-requests: write` to post and update the comment, and `conten
 
 ### The base commit
 
-`actions/checkout` fetches one commit by default, so the base of the pull request is not there. Either of these works:
+`actions/checkout` fetches one commit by default, so the base of the pull request is not there. (A checkout made with `filter: blob:none` is a different case and needs nothing: the commit is there, and the diff fetches the file contents it reads.) Either of these works:
 
 - Do nothing. The action runs `git fetch --no-tags --depth=1 origin <base sha>` when the commit is missing. One commit is enough, because each side is read as a whole tree.
 - Set `fetch-depth: 0` on `actions/checkout`. Use this if other steps need history anyway.
@@ -79,7 +96,7 @@ Dependabot pull requests also get a read-only token. The comment fails, a warnin
     out: docs/workflows
 ```
 
-This runs `workflow-steps <paths> --out <out> --check`: nothing is written, the files that would be written are compared with the committed ones, and the step fails when one is missing or different. See [cli.md](cli.md). To fix a failure, run the same command without `--check` and commit the result.
+This runs `workflow-steps <paths> --out <out> --check`, the same command as the one-step version at the top of this page. See [cli.md](cli.md).
 
 `mode: both` runs the diff and then the check. On a push, where there is no pull request, the diff is skipped with a notice and the check still runs.
 
@@ -105,13 +122,7 @@ Both need Node 20 or later, and `git`, `gh` and `jq` for the diff. GitHub-hosted
 
 ## Without the action
 
-[`examples/github/workflow-diff-without-action.yml`](../examples/github/workflow-diff-without-action.yml) does the same with `npx` and `gh api` in one step. The stale check is one line:
-
-```yaml
-- run: npx --yes workflow-steps@0.1.0 src/workflows --out docs/workflows --check
-```
-
-On other CI systems the CLI is the whole interface: `diff --base <ref> --format markdown` writes the comment body to stdout, `--exit-code` says whether anything changed, and the first line of the body is the marker to find the comment by.
+The two plain versions are at the top of this page. On other CI systems the CLI is the whole interface: `diff --base <ref> --format markdown` writes the comment body to stdout, `--exit-code` says whether anything changed, and the first line of the body is the marker to find the comment by.
 
 ## Safety
 
@@ -132,13 +143,14 @@ Tested here, by `test/diff.ts`, which takes the `run:` scripts out of `action.ym
 - A fork, a token that cannot comment, `comment: false`, a push event: no failure, the right notice or warning, the job summary written.
 - A failing diff fails the step and posts nothing.
 - A hostile `paths` value does not run.
+- The check step: diagrams written with `--out`, the step passes; the code changes, the step exits 1.
+- A partial clone (`--filter=blob:none`) of the local repository: the diff fetches the file contents it needs and runs.
 - Mode and version are validated. The build-from-checkout path was run by hand against a copy of this repository: `npm ci --ignore-scripts`, `npm run build`, then the built CLI.
 
 Not tested:
 
 - Anything that needs GitHub: that the composite action loads, that `if:` on the steps reads `inputs.mode` as written, the real `gh api` calls and their pagination, the real shape of the comment list, the read-only token on forks, how the comment and the Mermaid blocks render in a pull request.
 - `npx workflow-steps@<version>`: the package is not on npm yet.
-- The check step end to end. It depends on `--out --check`, which is built in another part of the CLI.
 - Windows and macOS runners. The scripts are bash and were run on macOS only.
 
 The Mermaid output was parsed and rendered with Mermaid 12.4 (mermaid-cli 12.2) locally, on a light and a dark background. GitHub's renderer is close to that and not identical.

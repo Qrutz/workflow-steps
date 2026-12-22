@@ -1,11 +1,12 @@
 /** `workflow-steps diff`: what changed in each workflow between two versions, in words and as a picture. */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { analyseProject } from "../analyse.js";
 import { diffIR, formatDiff, markdownCode } from "../diff.js";
 import { toDiffMermaid } from "../diff-mermaid.js";
-import { analyseRef, mergeBase, openRepo, repoPath } from "../git.js";
+import { analyseRef, GitError, mergeBase, openRepo, repoPath } from "../git.js";
+import type { Repo } from "../git.js";
 import type { StepsIR } from "../ir.js";
 import { toMermaid } from "../mermaid.js";
 import { analyseFiles, findEntries, fsHost, loadConfig } from "../node.js";
@@ -17,6 +18,8 @@ export const DIFF_HELP = `  workflow-steps diff --base <ref> [--head <ref>] [fil
   workflow-steps diff <before.json> <after.json>                      two step graphs written with --json
 
   --base <ref>                      The commit, branch or tag to compare from. Read from git, not checked out.
+                                    The repository is the one that holds the working directory, so run
+                                    it from inside the repository. Outside one, the first path decides.
   --head <ref>                      The commit to compare to. Default: the working tree.
   --merge-base                      Compare from the common ancestor of base and head, as a pull request does.
   --format <text|markdown|mermaid|json>  Default text. markdown is a pull request comment.
@@ -34,6 +37,18 @@ export const DIFF_HELP = `  workflow-steps diff --base <ref> [--head <ref>] [fil
 
 const VALUE_FLAGS = new Set(["base", "head", "before", "after", "format", "workflow", "project", "config", "direction", "max-length"]);
 const FLAGS = new Set([...VALUE_FLAGS, "merge-base", "json", "exit-code", "details", "no-diagram", "no-replay-note"]);
+
+/**
+ * A path with symlinks resolved the way git resolves the top of a repository, also when the
+ * path itself is gone (a deleted file still has a place), and the nearest directory that exists.
+ */
+function existing(abs: string): { path: string; dir: string } {
+  let at = abs;
+  let rest = "";
+  while (!existsSync(at) && dirname(at) !== at) { rest = `/${basename(at)}${rest}`; at = dirname(at); }
+  const real = realpathSync(at).replace(/\\/g, "/");
+  return { path: `${real}${rest}`, dir: rest === "" && statSync(at).isDirectory() ? real : rest === "" ? dirname(real) : real };
+}
 
 interface Side { ir: StepsIR; label: { ref?: string; commit?: string; mergeBase?: true; path?: string; worktree?: true } }
 
@@ -69,15 +84,29 @@ async function run(argv: string[], io: Io): Promise<number> {
   let after: Side;
   if (flag("base") !== undefined) {
     if (flag("before") !== undefined || flag("after") !== undefined) throw new UsageError("use --base and --head, or --before and --after, not both");
-    const repo = openRepo(io.cwd);
     const head = flag("head");
-    const paths = args._.length > 0 ? args._ : ["."];
+    // Git is read from the working directory. When that is not inside a repository, the
+    // repository that holds the first path is used, and the paths are taken as absolute.
+    const fetch = io.network === true;
+    let gitCwd = io.cwd;
+    let paths = args._.length > 0 ? args._ : ["."];
+    let gitProject = project;
+    let repo: Repo;
+    try { repo = openRepo(io.cwd, { fetch }); } catch (err) {
+      const first = args._[0] ? existing(resolve(io.cwd, args._[0])).dir : undefined;
+      if (!first || first === existing(io.cwd).dir) throw err;
+      try { repo = openRepo(first, { fetch }); } catch { throw new GitError(`not a git repository: ${io.cwd}, and ${first} (from the first path) is not inside one either. --base and --head read commits; to compare two directories outside git use --before and --after.`); }
+      gitCwd = first;
+      paths = paths.map((p) => existing(resolve(io.cwd, p)).path);
+      if (project) gitProject = existing(resolve(io.cwd, project)).path;
+    }
+    const at = { cwd: gitCwd, paths, fetch, ...(gitProject ? { project: gitProject } : {}), ...shared };
     const baseRef = args.flags.has("merge-base") ? mergeBase(repo, flag("base")!, head ?? "HEAD") : flag("base")!;
-    const a = analyseRef({ cwd: io.cwd, ref: baseRef, paths, ...(project ? { project } : {}), ...shared });
+    const a = analyseRef({ ...at, ref: baseRef });
     before = { ir: a.ir, label: { ref: flag("base")!, commit: a.commit, ...(args.flags.has("merge-base") ? { mergeBase: true as const } : {}) } };
     let missing: string[];
     if (head !== undefined) {
-      const b = analyseRef({ cwd: io.cwd, ref: head, paths, ...(project ? { project } : {}), ...shared });
+      const b = analyseRef({ ...at, ref: head });
       after = { ir: b.ir, label: { ref: head, commit: b.commit } };
       missing = b.missing;
     } else {
@@ -146,7 +175,9 @@ async function run(argv: string[], io: Io): Promise<number> {
     io.out(Object.entries(diagrams).map(([name, m]) => `%% workflow: ${name}\n${m}`).join("\n"));
     if (d.same) io.err("no step changes\n");
   } else {
-    const short = (s: Side) => (s.label.worktree ? "the working tree" : `${s.label.mergeBase ? "the merge base with " : ""}${markdownCode(s.label.ref ?? "")} (${markdownCode((s.label.commit ?? "").slice(0, 7))})`);
+    // A ref that is itself the commit hash is printed once.
+    const isHash = (s: Side) => /^[0-9a-f]{7,40}$/i.test(s.label.ref ?? "") && (s.label.commit ?? "").startsWith((s.label.ref ?? "").toLowerCase());
+    const short = (s: Side) => (s.label.worktree ? "the working tree" : `${s.label.mergeBase ? "the merge base with " : ""}${isHash(s) ? "" : `${markdownCode(s.label.ref ?? "")} (`}${markdownCode((s.label.commit ?? "").slice(0, 7))}${isHash(s) ? "" : ")"}`);
     io.out(formatDiff(d, {
       format: format as "text" | "markdown", replayNote: !args.flags.has("no-replay-note"), diagrams,
       ...(before.label.commit ? { compared: `${short(before)} with ${short(after)}` } : {}),

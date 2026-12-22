@@ -78,7 +78,8 @@ export function toDiffMermaid(before: Workflow, after: Workflow, options: DiffMe
   const drawList = (a: List | undefined, b: List | undefined, indent: string, ghost = false): void => {
     for (const { t, side } of ghost ? (a?.items ?? []).filter((x) => !x.twin).map((x) => ({ t: x, side: "before" as const })) : merged(a, b)) {
       const gone = side === "before";
-      const status = statusOf(t, gone);
+      // A fork arm is not drawn as a box of its own, so its status marks nothing and must not reach the legend.
+      const status = t.kind === "arm" ? undefined : statusOf(t, gone);
       if (status) used.add(status);
       if (t.n) {
         const id = `n${++nCount}`;
