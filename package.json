@@ -4,16 +4,32 @@
   "description": "Static step diagrams for Temporal TypeScript workflows: source code in, a JSON step graph and Mermaid out. No execution, no mocks.",
   "license": "Apache-2.0",
   "author": "Rhetra",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OWNER/workflow-steps.git"
+  },
+  "homepage": "https://github.com/OWNER/workflow-steps#readme",
+  "bugs": {
+    "url": "https://github.com/OWNER/workflow-steps/issues"
+  },
   "keywords": [
     "temporal",
+    "temporalio",
     "workflow",
     "diagram",
     "mermaid",
+    "flowchart",
+    "visualize",
+    "visualization",
     "static-analysis",
     "typescript",
-    "durable-execution"
+    "durable-execution",
+    "cli",
+    "ci",
+    "mcp"
   ],
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -42,16 +58,23 @@
     "examples",
     "README.md",
     "LICENSE",
-    "NOTICE"
+    "NOTICE",
+    "CHANGELOG.md",
+    "llms.txt",
+    "AGENTS.md",
+    "action.yml"
   ],
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "prebuild": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "tsc -p tsconfig.build.json && node -e \"require('fs').chmodSync('dist/cli.js',0o755)\"",
     "typecheck": "tsc --noEmit",
     "test": "tsx test/run.ts && tsx test/cli.ts && tsx test/diff.ts && tsx test/mcp.ts",
     "test:update": "tsx test/run.ts --update",
+    "smoke": "sh scripts/smoke.sh",
+    "prepack": "npm run build",
     "cli": "tsx src/cli.ts"
   },
   "dependencies": {
