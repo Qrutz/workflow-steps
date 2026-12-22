@@ -19,10 +19,11 @@ flowchart TD
       n15["- Receipt to the recipient"]:::removed
     end
   end
+  n16(["End"])
   subgraph r3["If a step fails"]
-    n16["Put the money back"]
-    n17["Notify support"]
-    n18(["Fail"])
+    n17["Put the money back"]
+    n18["Notify support"]
+    n19(["Fail"])
   end
   subgraph msgs["Messages"]
     h1(["signal review"])
@@ -42,9 +43,11 @@ flowchart TD
   n11 --> n12
   n12 --> n13
   n13 --> n14
-  n16 --> n17
+  n14 --> n16
   n17 --> n18
+  n18 --> n19
   n14 -.-> n15
+  n15 -.-> n16
   r1 -.->|"on failure"| r3
   subgraph legend["Legend"]
     key_added["+ added"]:::added
@@ -56,4 +59,4 @@ flowchart TD
   classDef added fill:#dafbe1,stroke:#1a7f37,color:#0f3d1c,stroke-width:3px
   classDef removed fill:#ffebe9,stroke:#cf222e,color:#6e1218,stroke-width:2px,stroke-dasharray:6 4
   classDef changed fill:#fff8c5,stroke:#9a6700,color:#4d2d00,stroke-width:3px
-  linkStyle 17 stroke:#cf222e,stroke-width:2px
+  linkStyle 18,19 stroke:#cf222e,stroke-width:2px

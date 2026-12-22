@@ -17,7 +17,8 @@
         "regionReport/start",
         "regionReport/activity:collectFigures#1",
         "regionReport/decision#1",
-        "regionReport/activity:renderRegion#2"
+        "regionReport/activity:renderRegion#2",
+        "regionReport/end#1"
       ],
       "nodes": [
         {
@@ -176,6 +177,19 @@
               "via": []
             }
           ]
+        },
+        {
+          "id": "regionReport/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "detail": "",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 54,
+            "endLine": 54
+          }
         }
       ],
       "regions": [
@@ -242,6 +256,12 @@
           "id": "regionReport/activity:renderRegion#1->regionReport/decision#1:yes/end#1",
           "from": "regionReport/activity:renderRegion#1",
           "to": "regionReport/decision#1:yes/end#1",
+          "kind": "flow"
+        },
+        {
+          "id": "regionReport/activity:renderRegion#2->regionReport/end#1",
+          "from": "regionReport/activity:renderRegion#2",
+          "to": "regionReport/end#1",
           "kind": "flow"
         }
       ],

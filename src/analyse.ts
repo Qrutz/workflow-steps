@@ -3014,6 +3014,9 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const startId = `${name}/start`;
     nodes.push({ id: startId, kind: "start", label: "Start", labelSource: "derived", detail: name, loc: locOf(fn) });
     body.push(startId);
+    // A final `return` at the end of the function is the natural end too: it gets the same End as falling off.
+    const lastMain = seq.items[seq.items.length - 1];
+    if (seq.ends && seq.endsBy === "return" && !seq.soft && !(lastMain && lastMain.t === "node" && (lastMain.terminal || lastMain.node.kind === "end"))) seq = { ...seq, ends: false };
     const main = laySeq(seq);
     connect([{ node: startId }], main.entries);
     // The normal path ends by falling off the end of the function: an End there, so every path visibly ends.

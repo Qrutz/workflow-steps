@@ -17,7 +17,8 @@
         "subscription/activity:sendWelcomeEmail#1",
         "subscription/wait#1",
         "subscription/loop#1",
-        "subscription/scope#1"
+        "subscription/scope#1",
+        "subscription/end#1"
       ],
       "nodes": [
         {
@@ -447,6 +448,19 @@
           ]
         },
         {
+          "id": "subscription/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "detail": "",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 73,
+            "endLine": 73
+          }
+        },
+        {
           "id": "subscription/handler:update:changePlan/steps/activity:updatePlan#1",
           "kind": "activity",
           "label": "The change is durable before the update returns",
@@ -787,6 +801,12 @@
           "id": "subscription/activity:sendCancellationEmail#2->subscription/activity:revokeAccess#2",
           "from": "subscription/activity:sendCancellationEmail#2",
           "to": "subscription/activity:revokeAccess#2",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/activity:revokeAccess#2->subscription/end#1",
+          "from": "subscription/activity:revokeAccess#2",
+          "to": "subscription/end#1",
           "kind": "flow"
         }
       ],

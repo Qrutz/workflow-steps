@@ -19,6 +19,7 @@
         "moneyTransfer/decision#1",
         "moneyTransfer/activity:withdraw#1",
         "moneyTransfer/try#1",
+        "moneyTransfer/end#1",
         "moneyTransfer/compensation#1"
       ],
       "nodes": [
@@ -321,6 +322,19 @@
           ]
         },
         {
+          "id": "moneyTransfer/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "detail": "",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 58,
+            "endLine": 58
+          }
+        },
+        {
           "id": "moneyTransfer/activity:refund#1",
           "kind": "activity",
           "label": "Put the money back",
@@ -564,6 +578,12 @@
           "id": "moneyTransfer/activity:sendReceipt#1->moneyTransfer/activity:sendReceipt#2",
           "from": "moneyTransfer/activity:sendReceipt#1",
           "to": "moneyTransfer/activity:sendReceipt#2",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/activity:sendReceipt#2->moneyTransfer/end#1",
+          "from": "moneyTransfer/activity:sendReceipt#2",
+          "to": "moneyTransfer/end#1",
           "kind": "flow"
         },
         {
