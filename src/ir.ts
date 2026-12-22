@@ -3,7 +3,7 @@
  * layout, documented in docs/ir.md and schema/ir.schema.json.
  */
 
-export const IR_VERSION = "1.1";
+export const IR_VERSION = "1.2";
 
 /** What a node is. A closed set; `subtype` is free and is where adapters put their own words. */
 export type NodeKind =
@@ -117,7 +117,7 @@ export interface Edge {
   /** The arm of `from` this edge leaves by. */
   arm?: string;
   label?: string;
-  /** `loop-back`: continue-as-new returning to the start. Everything else is `flow`. */
+  /** `loop-back`: continue-as-new returning to the start, or the end of a loop round returning to the loop's first step (id ends in `~next`). Everything else is `flow`. */
   kind: "flow" | "loop-back";
 }
 

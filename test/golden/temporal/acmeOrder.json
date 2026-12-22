@@ -1,5 +1,5 @@
 {
-  "irVersion": "1.1",
+  "irVersion": "1.2",
   "generator": {
     "name": "workflow-steps",
     "version": "0.1.0"
@@ -17,7 +17,8 @@
         "acmeOrder/unknown#1",
         "acmeOrder/decision#1",
         "acmeOrder/timer#1",
-        "acmeOrder/unknown#2"
+        "acmeOrder/unknown#2",
+        "acmeOrder/end#1"
       ],
       "nodes": [
         {
@@ -212,6 +213,19 @@
               "via": []
             }
           ]
+        },
+        {
+          "id": "acmeOrder/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "detail": "",
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 18,
+            "endLine": 18
+          }
         }
       ],
       "regions": [
@@ -308,6 +322,12 @@
           "id": "acmeOrder/timer#1->acmeOrder/unknown#2",
           "from": "acmeOrder/timer#1",
           "to": "acmeOrder/unknown#2",
+          "kind": "flow"
+        },
+        {
+          "id": "acmeOrder/unknown#2->acmeOrder/end#1",
+          "from": "acmeOrder/unknown#2",
+          "to": "acmeOrder/end#1",
           "kind": "flow"
         }
       ],

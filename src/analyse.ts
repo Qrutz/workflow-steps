@@ -43,6 +43,7 @@
  */
 
 import ts from "typescript";
+import { toMermaid } from "./mermaid.js";
 import { IR_VERSION } from "./ir.js";
 import type { Diagnostic, Edge, Handler, LabelSource, Loc, NodeKind, Region, RegionKind, Site, StepNode, StepsIR, Unknown, Workflow } from "./ir.js";
 import { matchPath } from "./config.js";
@@ -111,9 +112,11 @@ type Item =
   | { t: "branch"; node: Draft; arms: Arm[]; /** A real `switch`: a `break` in an arm leaves it. */ sw?: true }
   /** One inlined function body: a `return` inside it leaves it, not the run. No region of its own. */
   | { t: "frame"; body: Seq }
-  | { t: "group"; c: RDraft; body: Seq; infinite?: boolean }
+  | { t: "group"; c: RDraft; body: Seq; infinite?: boolean; /** Started without `await`: runs beside what follows, which does not wait for it. */ aside?: true; /** A loop whose body always leaves: what follows it is reached only when it runs no round. */ bypass?: true; /** A callback given as an object member: it runs when its holder calls it, which need not be here. */ handed?: true }
   | { t: "fork"; c: RDraft; arms: Seq[] }
-  | { t: "try"; c: RDraft; body: Seq; lane: { c: RDraft; body: Seq } };
+  | { t: "try"; c: RDraft; body: Seq; lane: { c: RDraft; body: Seq } }
+  /** A try with a finally: every way out of `body` (falling off, return, break, continue) passes through `lane`, the finally frame. */
+  | { t: "fin"; c: RDraft; body: Seq; lane: { c: RDraft; body: Seq } };
 
 interface Seq { items: Item[]; ends: boolean; endsBy?: "return" | "throw" | "break" | "continue"; /** Ends by leaving an inlined function (`fn`) or a switch, not the run or a loop. */ soft?: "fn" | "switch" }
 interface Arm { id: string; label: string; seq: Seq; key: string }
@@ -138,6 +141,8 @@ interface FileInfo {
   host: boolean;
   /** Imports both a workflow module and the worker, activity or testing package. */
   mixed?: boolean;
+  /** Imports the client or testing package, as a value or as a type. */
+  client?: boolean;
 }
 
 /** The call a function body is walked for: its arguments, where they were written, and what they started. */
@@ -195,10 +200,14 @@ interface Ctx {
   depth: number;
   /** Walking a catch block: a nonCancellable scope there is the compensation itself. */
   inCatch?: boolean;
+  /** Inside a `try` that has a `catch`: a throw here is caught, it does not fail the run. */
+  inTry?: boolean;
   /** Walking a `switch` case: a `break` leaves the switch. */
   inSwitch?: boolean;
   /** A helper inlined with its parameters bound to this call's arguments: what its calls are depends on the call. */
   nocache?: boolean;
+  /** Inside a callback whose returned promises are joined (`Promise.all(xs.map(cb))`): a returned call is as good as awaited. */
+  promised?: boolean;
   /** The statement list being built, so a later join can lift steps started earlier out of it. */
   prior?: Item[];
   wf: WfState;
@@ -212,6 +221,8 @@ interface WfState {
   honest: boolean;
   /** The workflow function itself calls a function it was handed: it is a wrapper, drawn whole only where it is called. */
   higherOrder?: boolean;
+  /** Helper calls followed so far (see MAX_INLINES). */
+  inlines?: number;
 }
 
 // ─── Paths (forward slashes, no node:path so the core runs anywhere) ─────────────
@@ -248,7 +259,7 @@ function commonDir(paths: string[]): string {
 
 const TEMPORAL = "@temporalio/workflow";
 /** Temporal packages that run outside the workflow sandbox. A file that imports one of them and no workflow module is not workflow code. */
-export const HOST_MODULES = /^@temporalio\/(client|worker|activity|testing|nexus)(\/|$)/;
+export const HOST_MODULES = /^@temporalio\/(?:(?:client|worker|activity|testing|nexus)(?:\/|$)|[^/]+\/(?:client|worker|activity|activities|testing)(?:\/|$))/;
 /** Temporal packages that say nothing about which side a file is on. */
 export const NEUTRAL_MODULES = /^@temporalio\/(common|proto|envconfig|plugin|interceptors-opentelemetry)(\/|$)/;
 /** Methods of built-in values: a call of one on a value passed in is not a hidden step. */
@@ -266,7 +277,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   const temporalModules = new Set([TEMPORAL, ...(config.temporalModules ?? [])]);
   const rules = config.rules ?? [];
   const passthrough = new Set(["String", "Number", "Boolean", ...(config.passthrough ?? [])]);
-  const maxDepth = config.maxDepth ?? 8;
+  const maxDepth = config.maxDepth ?? 16;
+  // One workflow follows at most this many helper calls. Past it a helper is marked, not drawn:
+  // a guard against helpers that fan out, not a limit real code is expected to reach.
+  const MAX_INLINES = 4000;
   const withSites = opts.sites !== false;
   const entries = opts.entries.map(normPath);
   const root = opts.root ? normPath(opts.root) : commonDir(entries);
@@ -305,6 +319,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     let hard = false;
     for (const st of sf.statements) {
       if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier)) {
+        // Even a type-only import of the client says this file talks to one.
+        if (/^@temporalio\/(client|testing)(\/|$)/.test(st.moduleSpecifier.text)) info.client = true;
         if (st.importClause?.isTypeOnly) continue;
         const spec = st.moduleSpecifier.text;
         if (temporalModules.has(spec) || (/^@temporalio\//.test(spec) && !HOST_MODULES.test(spec) && !NEUTRAL_MODULES.test(spec))) info.temporal = true;
@@ -462,8 +478,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       for (const d of st.declarationList.declarations) {
         if (ts.isIdentifier(d.name)) {
           // A `let` that is assigned again holds a run-time value: its initialiser says nothing.
-          if (!d.initializer || (!isConst && reassigned(d.name.text, st))) { scope.b.set(d.name.text, { k: "local" }); continue; }
-          const init = unwrapExpr(d.initializer);
+          // `let agent: Agent | null = null; .. agent = new Agent()`: declared empty and given its value once. It stands for that value.
+          const empty = !d.initializer || d.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(d.initializer) && d.initializer.text === "undefined");
+          const once = !isConst && empty ? soleAssignment(d.name.text, st) : null;
+          if (!once && (!d.initializer || (!isConst && reassigned(d.name.text, st)))) { scope.b.set(d.name.text, { k: "local" }); continue; }
+          const init = unwrapExpr(once ?? d.initializer!);
           if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) scope.b.set(d.name.text, { k: "fn", ref: { fn: init, scope, name: d.name.text } });
           else scope.b.set(d.name.text, { k: "const", expr: init, scope });
         } else if (ts.isObjectBindingPattern(d.name)) {
@@ -477,10 +496,35 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
             scope.b.set(el.name.text, init && !el.dotDotDotToken ? { k: "const", expr: computed ? elementOf(init, computed) : memberOf(init, prop), scope } : { k: "local" });
           }
         } else if (ts.isArrayBindingPattern(d.name)) {
-          for (const el of d.name.elements) if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) scope.b.set(el.name.text, { k: "local" });
+          // `const [a, b] = await Promise.all([x(), y()])` or `= [x(), y()]`: each name stands for the element at its place.
+          let src = d.initializer ? unwrapExpr(d.initializer) : undefined;
+          if (src && ts.isCallExpression(src) && /^Promise\.(all|allSettled)$/.test(src.expression.getText()) && src.arguments[0]) src = unwrapExpr(src.arguments[0]);
+          const els = src && ts.isArrayLiteralExpression(src) && !src.elements.some((x) => ts.isSpreadElement(x)) ? src.elements : null;
+          d.name.elements.forEach((el, k) => {
+            if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name)) return;
+            const from = els && !el.dotDotDotToken ? els[k] : undefined;
+            scope.b.set(el.name.text, from && !ts.isOmittedExpression(from) ? { k: "const", expr: unwrapExpr(from), scope } : { k: "local" });
+          });
         }
       }
     }
+  }
+  /** The right side of the only assignment to this name in the function (or file) that declares it, when it is a plain `=`. */
+  function soleAssignment(name: string, decl: ts.Node): ts.Expression | null {
+    let c: ts.Node = decl.parent;
+    while (c.parent && !ts.isFunctionLike(c) && !ts.isSourceFile(c)) c = c.parent;
+    const found: ts.Expression[] = [];
+    let other = false;
+    const visit = (x: ts.Node) => {
+      if (ts.isBinaryExpression(x) && x.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && x.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isIdentifier(x.left) && x.left.text === name) {
+        if (x.operatorToken.kind === ts.SyntaxKind.EqualsToken) found.push(x.right); else other = true;
+      }
+      ts.forEachChild(x, visit);
+    };
+    visit(c);
+    const r = found.length === 1 && !other ? unwrapExpr(found[0]!) : null;
+    // A value that is awaited or built at run time by a function literal says nothing more than `local`.
+    return r && (ts.isNewExpression(r) || ts.isCallExpression(r) || ts.isObjectLiteralExpression(r) || ts.isIdentifier(r) || ts.isPropertyAccessExpression(r)) ? r : null;
   }
   /** Is this `let`/`var` assigned anywhere in the function (or file) that declares it? */
   const assignedIn = new WeakMap<ts.Node, Set<string>>();
@@ -516,6 +560,14 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   // ── Callee chains: what a call is, through imports, aliases and proxies ──
   function isTemporalModule(m: string | null): boolean { return m === null || temporalModules.has(m); }
 
+  /** The one function literal handed to a plain call of a package function (`traced(fn, opts)`, `memo(fn)`), if that is what `e` is. */
+  function wrappedFn(e: ts.Expression, scope: Scope, depth: number): ts.ArrowFunction | ts.FunctionExpression | null {
+    if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression)) return null;
+    const fns = e.arguments.map((x) => unwrapExpr(x)).filter((x): x is ts.ArrowFunction | ts.FunctionExpression => ts.isArrowFunction(x) || ts.isFunctionExpression(x));
+    if (fns.length !== 1 || fns[0] !== unwrapExpr(e.arguments[0]!)) return null;
+    const c = chainOf(e.expression, scope, depth + 1);
+    return c && c.root.t === "ext" && c.root.module !== null && !isTemporalModule(c.root.module) && !/^@temporalio\//.test(c.root.module) && c.segs.length <= 1 ? fns[0]! : null;
+  }
   function chainOf(e: ts.Expression, scope: Scope, depth = 0): Chain | null {
     if (depth > 12) return null;
     e = unwrapExpr(e);
@@ -530,7 +582,12 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         case "local": return { root: { t: "local", param: !!b.param }, segs: [] };
         case "deferred": return { root: { t: "deferred", list: b.list }, segs: [] };
         case "class": return { root: { t: "class", decl: b.decl, scope: b.scope }, segs: [] };
-        case "const": return classifyValue(chainOf(b.expr, b.scope, depth + 1), b.scope) ?? { root: { t: "local" }, segs: [] };
+        case "const": {
+          // `const classify = traced(async (x) => ..)`: a package function wrapped around a function written here. Calling the name runs that function.
+          const w = wrappedFn(b.expr, b.scope, depth);
+          if (w) return { root: { t: "fn", ref: { fn: w, scope: b.scope, name: e.text } }, segs: [] };
+          return classifyValue(chainOf(b.expr, b.scope, depth + 1), b.scope) ?? { root: { t: "local" }, segs: [] };
+        }
       }
     }
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return { root: { t: "fn", ref: { fn: e, scope, name: "" } }, segs: [] };
@@ -618,7 +675,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (depth > 12) return null;
     e = unwrapExpr(e);
     if (ts.isObjectLiteralExpression(e)) return { obj: e, scope };
-    if (ts.isIdentifier(e)) { const b = lookup(e.text, scope); return b?.k === "const" && !(b.expr as { __synthetic?: boolean }).__synthetic ? objectOf(b.expr, b.scope, depth + 1) : null; }
+    if (ts.isIdentifier(e)) { const b = lookup(e.text, scope); return b?.k === "const" && (!(b.expr as { __synthetic?: boolean }).__synthetic || ts.isPropertyAccessExpression(b.expr)) ? objectOf(b.expr, b.scope, depth + 1) : null; }
     if (ts.isPropertyAccessExpression(e)) {
       const o = objectOf(e.expression, scope, depth + 1);
       const p = o ? memberExpr(o.obj, e.name.text) : null;
@@ -643,7 +700,15 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   }
   function memberChain(o: { obj: ts.ObjectLiteralExpression; scope: Scope }, key: string, depth: number): Chain | null {
     const m = memberExpr(o.obj, key);
-    if (!m) return null;
+    if (!m) {
+      // `{ ...acts }`: a member that is not written out comes from what is spread in, the last spread first.
+      for (const p of [...o.obj.properties].reverse()) {
+        if (!ts.isSpreadAssignment(p)) continue;
+        const c = classifyValue(chainOf(memberOf(p.expression, key), o.scope, depth + 1), o.scope);
+        if (c && c.root.t !== "local") return c;
+      }
+      return null;
+    }
     if (ts.isMethodDeclaration(m)) return m.body ? { root: { t: "fn", ref: { fn: m, scope: o.scope, name: key } }, segs: [] } : null;
     const u = unwrapExpr(m);
     if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) return { root: { t: "fn", ref: { fn: u, scope: o.scope, name: key } }, segs: [] };
@@ -1068,9 +1133,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (/\n/.test(raw)) return null;
       raw = raw.replace(/^\/\*\*?|\*\/$/g, "");
     } else raw = raw.replace(/^\/\/+/, "");
-    const s = raw.trim();
+    let s = raw.trim();
     const step = /^@step\s+(.+)$/.exec(s);
     if (step) return step[1]!.trim();
+    // `2) Wait for opens to land (survives restarts).`: the list marker and a closing aside in brackets are not part of the name.
+    s = s.replace(/^(?:\d+[.)]|[-*•]|step\s+\d+\s*[:.)-]?)\s+/i, "").replace(/\s*\([^()]*\)\s*\.?$/, "").trim();
     // A capitalised phrase is written as a title; a lower-case one is a label only when it is a few words.
     if (!s || /[─━]|={3,}/.test(s) || s.length > 60 || (/^[^A-Z]/.test(s) && s.split(/\s+/).length > 6)) return null;
     if (/^(eslint|@ts-|ts-|prettier|TODO|FIXME|HACK|XXX|NOTE\b|NB\b|istanbul|c8|biome|v8|deno-|@|#)/i.test(s)) return null;
@@ -1462,7 +1529,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         k.node.sites = [...(k.node.sites ?? []), ...d.node.sites];
       }
       if (k.t === "branch" && d.t === "branch") k.arms.forEach((a, j) => { if (d.arms[j]) absorbSites(a.seq, d.arms[j]!.seq); });
-      if ((k.t === "group" || k.t === "try" || k.t === "frame") && (d.t === "group" || d.t === "try" || d.t === "frame")) absorbSites(k.body, d.body);
+      if ((k.t === "group" || k.t === "try" || k.t === "frame" || k.t === "fin") && (d.t === "group" || d.t === "try" || d.t === "frame" || d.t === "fin")) absorbSites(k.body, d.body);
       if (k.t === "fork" && d.t === "fork") k.arms.forEach((a, j) => { if (d.arms[j]) absorbSites(a, d.arms[j]!); });
     });
   }
@@ -1528,7 +1595,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         }
         if (it.t === "branch") for (const a of it.arms) impure(a.seq);
       } else if (it.t === "fork") for (const a of it.arms) impure(a);
-      else { impure(it.body); if (it.t === "try") impure(it.lane.body); }
+      else { impure(it.body); if (it.t === "try" || it.t === "fin") impure(it.lane.body); }
     }
   }
 
@@ -1589,15 +1656,19 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (awaited) how = true;
     e = unwrapExpr(e);
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return [];
+    // `yield* run()` hands the work to what the call returns.
+    if (ts.isYieldExpression(e) && e.asteriskToken && e.expression) return consumed(e.expression, anchor, ctx);
     if (awaited && ts.isIdentifier(e)) {
       const t = triggerWait(e, anchor, ctx); if (t) return [t];
       // `await work`: a promise started earlier is joined here.
-      const p = takePending(e.text, ctx); if (p) return p;
+      const p = takePending(e.text, ctx, true); if (p) return p;
       // `await timer` on an instance of a class: what it waits for is inside the class.
       const c = chainOf(e, ctx.scope);
       if (c && c.root.t === "instance" && c.segs.length === 0 && ctx.wf.honest) {
         return [unknownItem(`Wait for ${words(e.text)}`, `not followed: awaits an instance of ${c.root.decl.name?.text ?? "a class"}`, `the workflow awaits an instance of ${c.root.decl.name?.text ?? "a class"}; what that waits for is inside the class and is not followed`, e, anchor, ctx)];
       }
+      // `const run = sdk.start(); ..; await run`: a promise from a module the analyser does not read.
+      if (c && c.root.t === "ext" && c.segs.length > 0) return consumed(e, anchor, ctx);
     }
     // `await CancellationScope.current().cancelRequested`: parked until the run is cancelled.
     if (awaited && ts.isPropertyAccessExpression(e) && e.name.text === "cancelRequested" && isT(chainOf(e.expression, ctx.scope), "CancellationScope.current")) {
@@ -1646,16 +1717,33 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     return out;
   }
 
+  /**
+   * A value whose work is waited for without `await call()`: the subject of `for await`, of
+   * `yield*`, or a promise held in a variable. A call is walked as awaited. A value that comes
+   * from a module the analyser does not read is unknown: its work may be steps.
+   */
+  function consumed(e: ts.Expression, anchor: ts.Node, ctx: Ctx): Item[] {
+    const got = walkExpr(e, anchor, ctx, true);
+    const x = unwrapExpr(e);
+    if (got.length > 0 || ts.isCallExpression(x) || !ctx.wf.honest) return got;
+    const c = ts.isIdentifier(x) || ts.isPropertyAccessExpression(x) ? chainOf(x, ctx.scope) : null;
+    if (!c || c.root.t !== "ext" || c.root.module === null || isTemporalModule(c.root.module)) return got;
+    const name = ts.isPropertyAccessExpression(x) ? x.name.text : ts.isIdentifier(x) ? x.text : "value";
+    return [unknownItem(cap(words(name)), `not followed: comes from "${c.root.module}"`, `the workflow waits on "${clip(text(x), 40)}", which comes from "${c.root.module}"; the analyser does not read that module, and the work may run steps. Name it or ignore it with an adapter rule (docs/adapters.md).`, x, anchor, ctx)];
+  }
+
   /** Steps started without `await` and held in a variable, lifted out of where they were started. */
-  function takePending(name: string, ctx: Ctx): Item[] | null {
+  function takePending(name: string, ctx: Ctx, bare = false): Item[] | null {
     for (let c: Scope | undefined = ctx.scope; c; c = c.parent) {
       const p = c.pending?.get(name);
       if (!p) continue;
       c.pending!.delete(name);
       const at = p.items.map((x) => p.list.indexOf(x));
       if (at.some((i) => i < 0)) return null;
+      // `const work = step(); ..more steps..; await work`: it ran beside those steps. It stays where it started, in the background.
+      if (bare && draftsOf(p.list.slice(Math.max(...at) + 1)).length > 0) return [];
       for (const x of p.items) p.list.splice(p.list.indexOf(x), 1);
-      return p.items;
+      return p.items.flatMap((x) => (x.t === "group" && x.aside ? x.body.items : [x]));
     }
     return null;
   }
@@ -1671,7 +1759,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (!f || !(ts.isMethodDeclaration(f) || ts.isArrowFunction(f) || ts.isFunctionExpression(f) || ts.isFunctionDeclaration(f)) || ctx.inline.has(f)) continue;
       const ref = ts.isShorthandPropertyAssignment(p) ? lookupFn(p.name.text, ctx.scope)! : { fn: f, scope: ctx.scope, name: p.name.text };
       const body = bodySeq(ref, { ...ctx, inline: new Set([...ctx.inline, f]) }, true);
-      if (body.items.length > 0) out.push({ t: "group", c: { kind: "group", subtype: "callback", label: `When ${words(p.name.text)} is called`, detail: "a callback handed over: runs if and when the callee calls it", loc: locOf(p), fixedLabel: true }, body: { items: body.items, ends: false } });
+      if (body.items.length > 0) out.push({ t: "group", c: { kind: "group", subtype: "callback", label: `When ${words(p.name.text)} is called`, detail: "a callback handed over: runs if and when the callee calls it", loc: locOf(p), fixedLabel: true }, body: { items: body.items, ends: false }, handed: true });
     }
     return out;
   }
@@ -1719,8 +1807,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (r.t === "local") {
       if (ts.isIdentifier(callee)) { why = `"${callee.text}" is a function passed in or chosen at run time`; if (r.param && !ctx.inHelper) ctx.wf.higherOrder = true; }
       else if (ts.isElementAccessExpression(callee)) why = `the function is taken from "${clip(text(callee.expression), 30)}" at run time`;
-      else if (mname && !BUILTIN_METHODS.has(mname) && r.param && chain.segs.length === 1 && ctx.inHelper && how === true) why = `"${clip(text(callee), 40)}" is a method of a value passed in`;
-    } else if (r.t === "ext" && r.module !== null && !isTemporalModule(r.module) && how === true && !hasCb) why = `it is imported from "${r.module}", which the analyser does not read`;
+      else if (mname && !BUILTIN_METHODS.has(mname) && r.param && chain.segs.length >= 1 && ctx.inHelper && how === true) why = `"${clip(text(callee), 40)}" is a method of a value passed in`;
+    } else if (r.t === "ext" && r.module !== null && !isTemporalModule(r.module) && (how === true || (how === "ret" && !!ctx.promised)) && !hasCb && !(mname && /^(then|catch|finally)$/.test(mname))) why = `it is imported from "${r.module}", which the analyser does not read`;
     else if (r.t === "unresolved") why = `the import "${r.spec}" could not be resolved`;
     else if (r.t === "instance" || r.t === "class") why = hasCb || (mname && BUILTIN_METHODS.has(mname)) ? null : `"${clip(text(callee), 40)}" is a class member that could not be followed`;
     else if (r.t === "fn" && chain.segs.length > 0 && how === true && !(mname && BUILTIN_METHODS.has(mname))) why = `it is called on what "${r.ref.name}" returns, which could not be followed`;
@@ -1749,7 +1837,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
     return [{
       t: "try",
-      c: { kind: "try", label: onStop ? "Undone if cancelled" : "Compensated on failure", detail: "the steps the catch block guards", loc: tryLoc },
+      c: { kind: "try", label: onStop ? "Handled if cancelled" : "Compensated on failure", detail: "the steps the catch block guards", loc: tryLoc },
       body: { ...tail, items: [...body.items, ...tail.items] },
       lane: {
         c: { kind: "compensation", subtype: onStop ? "on-cancel" : "on-error", label: onStop ? "If the run is cancelled" : "If a step fails", detail: onStop ? "compensation, runs even when cancelled" : "the catch block", loc: catchLoc },
@@ -1765,7 +1853,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const within = (q: Seq): Extract<Item, { t: "group" }> | null | true => {
       for (const it of q.items) {
         if (it === target) return true;
-        const subs: Seq[] = it.t === "branch" ? it.arms.map((a) => a.seq) : it.t === "fork" ? it.arms : it.t === "group" || it.t === "frame" ? [it.body] : it.t === "try" ? [it.body, it.lane.body] : [];
+        const subs: Seq[] = it.t === "branch" ? it.arms.map((a) => a.seq) : it.t === "fork" ? it.arms : it.t === "group" || it.t === "frame" ? [it.body] : it.t === "try" || it.t === "fin" ? [it.body, it.lane.body] : [];
         for (const sub of subs) {
           const r = within(sub);
           if (r === true) return it.t === "group" && it.c.kind === "loop" ? it : true;
@@ -1776,6 +1864,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     };
     const r = within({ items, ends: false });
     return r === true ? null : r;
+  }
+  /** Steps started without `await` and not joined where they start: a frame that says so. What follows does not wait for it. */
+  function aside(items: Item[], at: ts.Node): Extract<Item, { t: "group" }> {
+    return { t: "group", aside: true, c: { kind: "group", subtype: "background", label: "In the background", detail: "started without await; the steps after it do not wait for it", loc: locOf(at), fixedLabel: true }, body: { items, ends: false } };
   }
   function asParallel(it: Extract<Item, { t: "group" }>, race: boolean): void {
     if (it.c.kind !== "loop") return;
@@ -1814,14 +1906,18 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (chain?.root.t === "deferred") {
       const seg = chain.segs[0]?.name ?? null;
       const picked = chain.root.list.filter((d) => d.prop === seg);
-      const out: Item[] = [];
+      const each: Item[][] = [];
       for (const d of picked.length > 0 ? picked : chain.root.list) {
         d.used = true;
         for (const x of chain.root.list) if (x.note) x.note.dead = true;
         if (ctx.inline.has(d.fn)) continue;
-        out.push(...bodySeq({ fn: d.fn, scope: d.scope, name: "" }, { ...ctx, inline: new Set([...ctx.inline, d.fn]) }, true).items);
+        const got = bodySeq({ fn: d.fn, scope: d.scope, name: "" }, { ...ctx, inline: new Set([...ctx.inline, d.fn]) }, true).items;
+        if (got.length > 0) each.push(got);
       }
-      return out;
+      if (each.length < 2) return each[0] ?? [];
+      // Several closures were put in the list as the workflow went. Which of them run here, and in what order, depends on
+      // how far it got and how the list is filled and read: no order is drawn between them.
+      return [{ t: "fork", c: { kind: "group", subtype: "registered", label: "Those registered so far", detail: "closures put in a list earlier; only the ones added before this point run, in the order the list gives them, which is not drawn", loc: locOf(anchor), fixedLabel: true }, arms: each.map((items) => ({ items, ends: false })) }];
     }
 
     // Promise.all / allSettled / race / any
@@ -1875,7 +1971,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       }
       if (ts.isCallExpression(arg) && ts.isPropertyAccessExpression(arg.expression) && arg.expression.name.text === "map" && arg.arguments[0]) {
         const fn = unwrapExpr(arg.arguments[0]);
-        const body = callbackSeq(arg.arguments[0], ctx) ?? { items: [], ends: false };
+        const body = callbackSeq(arg.arguments[0], { ...ctx, promised: true }) ?? { items: [], ends: false };
         if (body.items.length === 0) return [];
         const coll = nameOf(arg.expression.expression, ctx.scope);
         // A map whose whole body is one child-result wait is one node.
@@ -1895,7 +1991,6 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const fn = call.arguments[call.arguments.length - 1];
       const body = callbackSeq(fn, ctx);
       if (!body || body.items.length === 0) return [];
-      if (scopeKind === "nonCancellable" && ctx.inCatch) return body.items;
       const ctorOpts = chain!.segs[0]?.args?.[0];
       const cancellable = prop(ctorOpts, "cancellable");
       const timeout = scopeKind === "withTimeout" ? durationOf(call.arguments[0], ctx.scope) : ctorOpts ? durationOf(prop(ctorOpts, "timeout"), ctx.scope) : null;
@@ -1933,7 +2028,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
 
     // A helper: inline its steps. Its parameters stand for this call's arguments, so a
     // callback or an activity handed in is followed where the helper calls it.
-    if (helper && !(helper.outer ?? ctx.inline).has(helper.fn) && spec === null && ctx.depth < maxDepth) {
+    if (helper && !(helper.outer ?? ctx.inline).has(helper.fn) && spec === null && ctx.depth < maxDepth && (ctx.wf.inlines ?? 0) < MAX_INLINES) {
+      ctx.wf.inlines = (ctx.wf.inlines ?? 0) + 1;
       inlined.add(helper.fn);
       const out: Item[] = [];
       const pend = new Map<number, { list: Item[]; items: Item[] }>();
@@ -1944,7 +2040,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       });
       const via = [...ctx.via, { file: fileOf(call), pos: call.getStart(), end: call.getEnd(), fnPos: helper.fn.getStart() }];
       // A callback runs in the context it was written in: calling the wrapper again from inside it is not recursion.
-      const inner = bodySeq(helper, { ...ctx, inline: new Set([...(helper.outer ?? ctx.inline), helper.fn]), via, depth: helper.outer ? ctx.depth : ctx.depth + 1, inCatch: false }, true, { args: call.arguments, scope: ctx.scope, pend, inline: ctx.inline });
+      const inner = bodySeq(helper, { ...ctx, inline: new Set([...(helper.outer ?? ctx.inline), helper.fn]), via, depth: helper.outer ? ctx.depth : ctx.depth + 1, inCatch: false, promised: helper.outer ? ctx.promised : false }, true, { args: call.arguments, scope: ctx.scope, pend, inline: ctx.inline });
       // Several steps from one helper are one named group where it was called, so two
       // calls of it (reserve, restore) read as two things. The name is the helper's; a
       // comment at the call site replaces it (walkStmt). One step needs no frame.
@@ -1977,7 +2073,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
 
     if (helper && !ctx.inline.has(helper.fn)) {
       if (!fnHasStep(helper, ctx)) return argItems;
-      const node: Draft = { kind: "unknown", key: "unknown", label: cap(words(helper.name)), labelSource: "derived", detail: `helper calls nested deeper than ${maxDepth}`, unknown: { code: "depth-limit", message: `helper calls are followed ${maxDepth} levels deep; this one is deeper` }, loc: locOf(anchor), callee: `helper:${helper.name}` };
+      const over = ctx.depth < maxDepth;
+      const node: Draft = { kind: "unknown", key: "unknown", label: cap(words(helper.name)), labelSource: "derived", detail: over ? `more than ${MAX_INLINES} helper calls` : `helper calls nested deeper than ${maxDepth}`, unknown: { code: "depth-limit", message: over ? `at most ${MAX_INLINES} helper calls are followed in one workflow; this one is past that` : `helper calls are followed ${maxDepth} levels deep; this one is deeper` }, loc: locOf(anchor), callee: `helper:${helper.name}` };
       return [...argItems, sited({ t: "node", node }, call, ctx)];
     }
     // Recursion: the helper (or the workflow) calling itself. Its steps are already drawn
@@ -2002,7 +2099,9 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const arg0 = call.arguments[0] ? unwrapExpr(call.arguments[0]) : undefined;
     if (mname && CLIENT_START.has(mname) && arg0 && ts.isIdentifier(arg0)) {
       const f = lookupFn(arg0.text, ctx.scope);
-      if (f && f.scope === f.scope.file.scope && [...f.scope.file.exports.values()].some((x) => "local" in x && x.local === f.name)) return argItems;
+      // Only when the receiver can be a Temporal client: it comes from the client package, or this file imports one. A local wrapper named the same is followed like any other call.
+      const fromClient = !!chain && chain.root.t === "ext" && chain.root.module !== null && /^@temporalio\/(client|testing)(\/|$)/.test(chain.root.module);
+      if (f && (fromClient || ctx.scope.file.client) && f.scope === f.scope.file.scope && [...f.scope.file.exports.values()].some((x) => "local" in x && x.local === f.name)) return argItems;
     }
 
     // `pending.push(step())`: started, joined later (see Promise.all above).
@@ -2046,12 +2145,61 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   }
 
   /** Does a helper hold a step anywhere below it? Used only at the depth limit. */
-  function fnHasStep(h: FnRef, ctx: Ctx): boolean {
+  // Does this function reach a step, itself or through the helpers it calls? Asked where a
+  // helper is not followed, so one that only calls other helpers is still marked.
+  /** Every node drawn for these items, however nested. */
+  function draftsOf(items: Item[], out: Draft[] = []): Draft[] {
+    for (const it of items) {
+      if (it.t === "node") out.push(it.node);
+      else if (it.t === "branch") { out.push(it.node); for (const a of it.arms) draftsOf(a.seq.items, out); }
+      else if (it.t === "fork") for (const a of it.arms) draftsOf(a.items, out);
+      else if (it.t === "group" || it.t === "frame") draftsOf(it.body.items, out);
+      else { draftsOf(it.body.items, out); draftsOf(it.lane.body.items, out); }
+    }
+    return out;
+  }
+  /** `await x`, also under parentheses, `as T`, `!` and `satisfies T`. */
+  function awaitedExpr(e: ts.Expression): boolean {
+    while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e)) e = e.expression;
+    return ts.isAwaitExpression(e);
+  }
+  /** Does this call hand back a promise of the steps it starts? A step, an async function, a scope's `run`, or anything `.then` is called on. */
+  function startsPromise(call: ts.CallExpression, ctx: Ctx): boolean {
+    const s = specOf(call, ctx);
+    if (s?.t === "step") return true;
+    const callee = call.expression;
+    if (ts.isPropertyAccessExpression(callee)) {
+      const inner = unwrapExpr(callee.expression);
+      if (/^(then|catch|finally)$/.test(callee.name.text)) return ts.isCallExpression(inner);
+      if (/^(run|cancellable|nonCancellable|withTimeout)$/.test(callee.name.text)) return true;
+    }
+    const ch = chainOf(callee, ctx.scope);
+    const fn = ch && ch.root.t === "fn" && ch.segs.length === 0 ? ch.root.ref.fn : null;
+    if (!fn || !fn.body) return false;
+    if (fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return true;
+    // Not async: it hands back a promise only if it returns one it started.
+    const r = ts.isBlock(fn.body) ? fn.body.statements.find((x): x is ts.ReturnStatement => ts.isReturnStatement(x) && !!x.expression)?.expression : fn.body;
+    const rx = r ? unwrapExpr(r) : null;
+    return !!rx && ts.isCallExpression(rx) && startsPromise(rx, { ...ctx, scope: newScope(ch!.root.t === "fn" ? ch!.root.ref.scope : ctx.scope) });
+  }
+  /** Real steps (not markers, ends or unknown notes) that can run on their own once started. */
+  function backgroundable(items: Item[]): boolean {
+    const ls = draftsOf(items);
+    return ls.length > 0 && !items.some((x) => x.t === "node" && x.terminal) && ls.every((n) => n.kind !== "end" && n.kind !== "marker" && n.labelSource !== "adapter") && ls.some((n) => n.kind !== "unknown");
+  }
+  function fnHasStep(h: FnRef, ctx: Ctx, seen = new Set<ts.Node>()): boolean {
+    if (seen.has(h.fn)) return false;
+    seen.add(h.fn);
     let found = false;
     const scope = newScope(h.scope);
     const visit = (x: ts.Node) => {
       if (found) return;
-      if (ts.isCallExpression(x)) { const s = specOf(x, { ...ctx, scope }); if (s && s.t !== "quiet" && s.t !== "wrapper") { found = true; return; } }
+      if (ts.isCallExpression(x)) {
+        const s = specOf(x, { ...ctx, scope });
+        if (s && s.t !== "quiet" && s.t !== "wrapper") { found = true; return; }
+        const ch = s ? null : chainOf(x.expression, scope);
+        if (ch && ch.root.t === "fn" && ch.segs.length === 0 && fnHasStep(ch.root.ref, ctx, seen)) { found = true; return; }
+      }
       ts.forEachChild(x, visit);
     };
     if (h.fn.body) visit(h.fn.body);
@@ -2084,7 +2232,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   function leaves(items: Item[], soft: "fn" | "switch"): boolean {
     const inSeq = (q: Seq): boolean => q.soft === soft || leaves(q.items, soft);
     return items.some((it) => it.t === "branch" ? !(soft === "switch" && it.sw) && it.arms.some((a) => inSeq(a.seq))
-      : it.t === "fork" ? it.arms.some(inSeq) : it.t === "group" ? inSeq(it.body) : it.t === "try" ? inSeq(it.body) || inSeq(it.lane.body) : false);
+      : it.t === "fork" ? it.arms.some(inSeq) : it.t === "group" ? inSeq(it.body) : it.t === "try" || it.t === "fin" ? inSeq(it.body) || inSeq(it.lane.body) : false);
   }
   /** The steps of an inlined body, looking through its frame. */
   const flat = (items: Item[]): Item[] => items.length === 1 && items[0]!.t === "frame" ? items[0]!.body.items : items;
@@ -2109,6 +2257,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       }
 
       const r = walkStmt(st, ctx.prior === items ? ctx : { ...ctx, prior: items }, items);
+      // A throw that comes after steps in its own block is not a guard: every run that gets here fails. It is drawn.
+      if (r.ends && r.endsBy === "throw" && ts.isThrowStatement(st) && !ctx.inTry && draftsOf(items).length > 0) {
+        const last = items[items.length - 1]!;
+        if (!(last.t === "node" && (last.terminal || last.node.kind === "end"))) items.push(endNode("throw", locOf(st)));
+      }
       if (r.ends) return { items: trimSkips(items), ends: true, endsBy: r.endsBy };
     }
     return { items: trimSkips(items), ends: false };
@@ -2139,7 +2292,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
             if (x.node.kind === "timer" && /^Wait /.test(x.node.label)) x.node.detail = `${x.node.detail} · ${x.node.label.replace(/^Wait /, "")}`;
             x.node.label = l; x.node.labelSource = "comment";
           }
-          else if (x.t === "branch" && x.node.kind === "decision") { x.node.label = l; x.node.labelSource = "comment"; }
+          // A comment names a decision only when it sits on the `if` or `switch` itself, not on a call whose helper happens to start with one.
+          else if (x.t === "branch" && x.node.kind === "decision" && (ts.isIfStatement(st) || ts.isSwitchStatement(st))) { x.node.label = l; x.node.labelSource = "comment"; }
           else if ((x.t === "group" || x.t === "fork") && !x.c.fixedLabel) x.c.label = l;
         }
       }
@@ -2161,6 +2315,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const init = unwrapExpr(d.initializer);
         if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) continue;
         const got = walkExpr(d.initializer, st, ctx);
+        // `const tool = define({ execute: async () => step() })`: built here, run later by whoever holds it. A side frame, not a step on the way.
+        if (!awaitedExpr(d.initializer)) for (const g of got) if (g.t === "group" && g.handed) g.aside = true;
         xs.push(...got);
         const lastNode = got[got.length - 1];
         if (!ts.isIdentifier(d.name)) continue;
@@ -2173,7 +2329,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
           if (neg) (ctx.scope.negated ??= new Set()).add(d.name.text); else ctx.scope.negated?.delete(d.name.text);
         }
         // Started, not awaited: a later `await`, `Promise.all` or `Promise.race` on the name is where it joins.
-        if (got.length > 0 && !ts.isAwaitExpression(skipParens(d.initializer)) && ts.isCallExpression(init)) (ctx.scope.pending ??= new Map()).set(d.name.text, { list: items, items: got });
+        if (got.length > 0 && !awaitedExpr(d.initializer) && ts.isCallExpression(init)) {
+          const bg = backgroundable(got) && startsPromise(init, ctx) ? [aside(xs.splice(xs.length - got.length), d)] : got;
+          if (bg !== got) xs.push(...bg);
+          (ctx.scope.pending ??= new Map()).set(d.name.text, { list: items, items: bg });
+        }
         // A list of thunks nobody is seen to run.
         const thunks = deferredOf(ctx.scope.b.get(d.name.text));
         if (got.length === 0 && thunks.length > 0 && thunks[0]!.note === undefined && fnHasStep({ fn: thunks[0]!.fn, scope: thunks[0]!.scope, name: "" }, ctx)) {
@@ -2187,8 +2347,12 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
 
     if (ts.isExpressionStatement(st)) {
-      const got = walkExpr(st.expression, st, ctx);
+      let got = walkExpr(st.expression, st, ctx);
       const ex = unwrapExpr(st.expression);
+      if (!awaitedExpr(st.expression)) for (const g of got) if (g.t === "group" && g.handed) g.aside = true;
+      // `notify(x);` or `void notify(x);` with no await: started, never waited for.
+      const bare = ts.isVoidExpression(skipParens(st.expression)) ? unwrapExpr((skipParens(st.expression) as ts.VoidExpression).expression) : ex;
+      if (ts.isCallExpression(bare) && !awaitedExpr(st.expression) && backgroundable(got) && !(ts.isPropertyAccessExpression(bare.expression) && bare.expression.name.text === "push") && startsPromise(bare, ctx)) got = [aside(got, st)];
       if (ts.isBinaryExpression(ex) && ex.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(ex.left)) {
         const ln = got[got.length - 1];
         if (ln && ln.t === "node") ctx.scope.bound.set(ex.left.text, ln.node);
@@ -2244,7 +2408,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const v = st.initializer.declarations[0]?.name;
         if (list.length > 0 && v && ts.isIdentifier(v)) inner.b.set(v.text, { k: "deferred", list });
       }
-      const pre = ts.isForOfStatement(st) || ts.isForInStatement(st) ? walkExpr(st.expression, st, ctx) : ts.isWhileStatement(st) || ts.isDoStatement(st) ? walkExpr(st.expression, st, ctx) : [];
+      // `for await (const x of run())` consumes what the call hands back, as `await run()` does.
+      const pre = ts.isForOfStatement(st) && st.awaitModifier ? consumed(st.expression, st, ctx) : ts.isForOfStatement(st) || ts.isForInStatement(st) ? walkExpr(st.expression, st, ctx) : ts.isWhileStatement(st) || ts.isDoStatement(st) ? walkExpr(st.expression, st, ctx) : [];
       const body = walkBlock(bodyStmts, { ...ctx, scope: inner, inSwitch: false });
       const endless = ts.isForStatement(st) ? !st.condition : !ts.isForOfStatement(st) && !ts.isForInStatement(st) && st.expression.kind === ts.SyntaxKind.TrueKeyword;
       if (!endless) trimSkips(body.items, true);
@@ -2284,23 +2449,40 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       }
       // A body that ends in `break` runs once and goes on.
       if (body.ends && body.endsBy === "break") infinite = false;
-      push([...pre, { t: "group", c: { kind: "loop", subtype, label, detail, loc: locOf(st) }, body: { items: body.items, ends: false }, infinite }]);
+      // A body that always returns or throws runs at most once: it says how it leaves, and nothing loops back from there.
+      const leaves = body.ends && (body.endsBy === "return" || body.endsBy === "throw");
+      const lb = leaves ? armSeq(body, locOf(st), ctx, true) : body;
+      const loop: Extract<Item, { t: "group" }> = { t: "group", c: { kind: "loop", subtype, label, detail, loc: locOf(st) }, body: leaves ? { ...lb, items: lb.items } : { items: body.items, ends: false }, infinite, ...(leaves && !infinite ? { bypass: true as const } : {}) };
+      // A loop that only starts steps and never waits for one runs them side by side.
+      if (!infinite && body.items.length > 0 && body.items.every((x) => x.t === "group" && x.aside && x.c.subtype === "background")) { loop.body.items = body.items.flatMap((x) => (x as Extract<Item, { t: "group" }>).body.items); asParallel(loop, false); }
+      push([...pre, loop]);
       return { ends: false };
     }
 
     if (ts.isTryStatement(st)) {
-      const t = walkBlock(st.tryBlock.statements, { ...ctx, scope: newScope(ctx.scope) });
+      const from = items.length;
+      const t = walkBlock(st.tryBlock.statements, { ...ctx, scope: newScope(ctx.scope), inTry: ctx.inTry || !!st.catchClause });
       const catchScope = newScope(ctx.scope);
       if (st.catchClause?.variableDeclaration) bindLocal(st.catchClause.variableDeclaration.name, catchScope);
       const onStop = !!st.catchClause && catchesOnlyCancellation(st.catchClause);
       const c = walkBlock(st.catchClause?.block.statements ?? [], { ...ctx, scope: catchScope, inCatch: onStop });
+      // How the catch leaves: a return in a helper leaves the helper; a break or continue says so with its own end.
+      if (c.ends && c.endsBy === "return" && ctx.inHelper) c.soft = "fn";
+      if (c.ends && (c.endsBy === "break" || c.endsBy === "continue") && !ctx.inSwitch && c.items.length > 0) { const l = c.items[c.items.length - 1]!; if (!(l.t === "node" && l.node.kind === "end")) c.items.push(endNode(c.endsBy, locOf(st.catchClause!.block))); }
       const f = st.finallyBlock ? walkBlock(st.finallyBlock.statements, { ...ctx, scope: newScope(ctx.scope), inCatch: false }) : { items: [], ends: false };
       // What the guarded steps do when they are done: go on, or leave (`break`, `return`).
-      const tail: Seq = t.ends && t.endsBy !== "throw" && c.items.length > 0 ? armSeq({ items: [], ends: true, endsBy: t.endsBy }, locOf(st.tryBlock), ctx) : { items: [], ends: false };
+      // A body whose last step already ends the run (continue-as-new, an End) needs no second end.
+      const lastT = t.items[t.items.length - 1];
+      const closed = !!lastT && lastT.t === "node" && (!!lastT.terminal || lastT.node.kind === "end");
+      const tail: Seq = t.ends && t.endsBy !== "throw" && c.items.length > 0 ? (closed ? { items: [], ends: true, endsBy: t.endsBy } : armSeq({ items: [], ends: true, endsBy: t.endsBy }, locOf(st.tryBlock), ctx)) : { items: [], ends: false };
       if (c.items.length > 0) items.push(...errorPath({ items: t.items, ends: false }, c, onStop, locOf(st.tryBlock), locOf(st.catchClause!), st.catchClause ? text(st.catchClause) : "", tail));
       else items.push(...t.items);
-      // A finally block runs on every way out, failure included: framed so that is said.
-      if (f.items.length > 0) items.push(finallyGroup(f.items, locOf(st.finallyBlock!)));
+      // A finally block runs on every way out, failure included: framed so that is said, and every exit of the try passes through it.
+      if (f.items.length > 0) {
+        const fg = finallyGroup(f.items, locOf(st.finallyBlock!)) as Extract<Item, { t: "group" }>;
+        const guarded = items.splice(from);
+        items.push({ t: "fin", c: fg.c, body: { items: guarded, ends: false }, lane: { c: fg.c, body: fg.body } });
+      }
       return t.ends && !c.items.length ? { ends: true, endsBy: t.endsBy } : { ends: false };
     }
 
@@ -2418,7 +2600,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const d: Draft = { kind: "decision", key: "decision", subtype: "if", label: questionLabel(cond, ctx.scope), labelSource: "derived", detail: conditionText(cond, ctx.scope), loc: dloc };
     return [...pre, makeBranch(d, [
       { id: "yes", label: "yes", seq: armSeq(thenSeq, locOf(st.thenStatement), ctx), key: text(st.thenStatement) },
-      { id: "no", label: "no", seq: armSeq(elseSeq, st.elseStatement ? locOf(st.elseStatement) : locOf(st), ctx), key: st.elseStatement ? text(st.elseStatement) : "" },
+      // `if (ok) { steps } else { throw }`: the else arm is a way the run fails.
+      { id: "no", label: "no", seq: armSeq(elseSeq, st.elseStatement ? locOf(st.elseStatement) : locOf(st), ctx, !!st.elseStatement && thenSeq.items.length > 0 && !ctx.inTry), key: st.elseStatement ? text(st.elseStatement) : "" },
     ])];
   }
 
@@ -2525,7 +2708,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (!fromIfs) trimSoft(s.items, "switch");
       // A case that ends in its own `break` simply ends; one that returns or throws leaves more than the switch.
       const q = !fromIfs && s.ends && s.endsBy === "break" ? { items: s.items, ends: false } : s;
-      return { id: `case${k}`, label: c.label, seq: armSeq(q, node.loc, cctx), key: c.stmts.map((x) => text(x)).join("\n") };
+      // A case of a real switch that only throws is a way the run fails, not a guard.
+      return { id: `case${k}`, label: c.label, seq: armSeq(q, node.loc, cctx, !fromIfs && !ctx.inTry), key: c.stmts.map((x) => text(x)).join("\n") };
     });
     if (fromIfs && !cases.some((c) => /^(else|default)$/.test(c.label))) arms.push({ id: "else", label: "else", seq: { items: [], ends: false }, key: "" });
     if (arms.every((a) => !armMatters(a.seq, ctx))) return [];
@@ -2582,33 +2766,88 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const body = raw.startsWith("/*")
       ? raw.replace(/^\/\*+/, "").replace(/\*+\/$/, "").split("\n").map((l) => l.replace(/^\s*\*\s?/, "").trim())
       : [raw.replace(/^\/\/+/, "").trim()];
-    const first = body.find((l) => l.length > 0 && !l.startsWith("@"));
-    if (!first || /[─━═]{2,}/.test(first)) return undefined;
+    // The first sentence: the first paragraph's lines joined, so a sentence that wraps is not cut at the line end.
+    const at = body.findIndex((l) => l.length > 0 && !l.startsWith("@"));
+    if (at < 0) return undefined;
+    let stop = body.findIndex((l, k) => k > at && (l.length === 0 || l.startsWith("@")));
+    if (stop < 0) stop = body.length;
+    const first = body.slice(at, stop).join(" ");
+    if (/[─━═]{2,}/.test(first)) return undefined;
     const sentence = first.split(/(?<=[.!?])\s/)[0]!.replace(/[.:;,]+$/, "").trim();
     return sentence ? clip(cap(sentence), 72) : undefined;
   }
 
   // ── Emit: the walk's tree as flat nodes, regions and edges, with stable ids ──
+  // ── A decision exists only where it changes which steps run ──
+  // Inlined helpers bring their own ifs and loops. One with no step in any arm, whose early
+  // returns skip no step either, says nothing about the workflow: it is not drawn. Checked
+  // after inlining, from the inside out, so a helper of pure checks leaves nothing behind.
+  const substantive = (d: Draft) => !d.dead && d.kind !== "decision" && !(d.kind === "end" && (d.label === "Skip" || d.label === "Exit loop"));
+  const hasSub = (items: Item[]) => draftsOf(items).some(substantive);
+  /** The ways out a sequence takes besides falling off its end: leaving the helper, the switch, or the loop round. */
+  function leavesBy(s: Seq, out = { fn: false, sw: false, loop: false, hard: false }): { fn: boolean; sw: boolean; loop: boolean; hard: boolean } {
+    if (s.ends) { if (s.soft === "fn") out.fn = true; else if (s.soft === "switch") out.sw = true; else if (s.endsBy === "break" || s.endsBy === "continue") out.loop = true; else out.hard = true; }
+    for (const it of s.items) {
+      if (it.t === "node") { if (it.node.kind === "end" && (it.node.label === "Skip" || it.node.label === "Exit loop")) out.loop = true; }
+      else if (it.t === "branch") for (const a of it.arms) leavesBy(a.seq, out);
+      else if (it.t === "group") { if (it.c.kind !== "loop") leavesBy(it.body, out); else { const o = leavesBy(it.body); out.fn ||= o.fn; out.hard ||= o.hard; } }
+      else if (it.t === "fork") for (const a of it.arms) leavesBy(a, out);
+      else if (it.t === "try" || it.t === "fin") { leavesBy(it.body, out); leavesBy(it.lane.body, out); }
+    }
+    return out;
+  }
+  function prune(s: Seq, later: boolean, inLoop: boolean): void {
+    let after = later;
+    for (let i = s.items.length - 1; i >= 0; i--) {
+      const it = s.items[i]!;
+      if (it.t === "branch") {
+        for (const a of it.arms) prune(a.seq, after, inLoop);
+        if (it.node.kind === "decision" && !it.arms.some((a) => hasSub(a.seq.items))) {
+          const o = { fn: false, sw: false, loop: false, hard: false };
+          for (const a of it.arms) leavesBy(a.seq, o);
+          if (!o.hard && !((o.fn || o.sw) && (after || inLoop)) && !(o.loop && inLoop)) { s.items.splice(i, 1); continue; }
+        }
+      } else if (it.t === "frame") prune(it.body, false, false);
+      else if (it.t === "group") prune(it.body, it.c.kind === "loop" ? false : after, it.c.kind === "loop" ? hasSub(it.body.items) : inLoop);
+      else if (it.t === "fork") for (const a of it.arms) prune(a, after, inLoop);
+      else if (it.t === "try" || it.t === "fin") { prune(it.body, after, inLoop); prune(it.lane.body, after, inLoop); }
+      // A frame, loop or parallel region left with nothing in it is not drawn.
+      if ((it.t === "frame" || it.t === "group") && draftsOf(it.body.items).every((d) => d.dead) && !leavesAny(it.body)) { s.items.splice(i, 1); continue; }
+      if (it.t === "fork" && it.arms.every((a) => draftsOf(a.items).every((d) => d.dead))) { s.items.splice(i, 1); continue; }
+      after ||= hasSub([it]);
+    }
+  }
+  const leavesAny = (s: Seq) => { const o = leavesBy(s); return o.fn || o.sw || o.loop || o.hard; };
+
   function emit(name: string, fn: FnLike, seq: Seq, handlers: HandlerDraft[], title: string | undefined): Workflow {
+    prune(seq, false, false);
+    for (const h of handlers) if (h.body) { prune(h.body, false, false); if (!hasSub(h.body.items)) delete h.body; }
     const nodes: StepNode[] = [];
     const regions: Region[] = [];
     const edges: Edge[] = [];
     const body: string[] = [];
     const counts = new Map<string, number>();
     const take = (base: string): string => { const n = (counts.get(base) ?? 0) + 1; counts.set(base, n); return `${base}#${n}`; };
-    type Port = { node: string; arm?: string; label?: string };
+    type Port = { node: string; arm?: string; label?: string; /** As a lane's target: reached by a loop-back edge with this id tag. */ back?: string };
     const seen = new Set<string>();
-    const connect = (from: Port[], to: Port[], kind: Edge["kind"] = "flow") => {
+    const connect = (from: Port[], to: Port[], kind: Edge["kind"] = "flow", tag = "") => {
       for (const f of from) for (const t of to) {
-        if (f.node.startsWith(LANE)) { lanes[Number(f.node.slice(LANE.length))]!.after.push(t); continue; }
-        const id = `${f.node}->${t.node}${f.arm ? `:${f.arm}` : ""}`;
+        if (f.node.startsWith(LANE)) { const [k, n] = f.node.slice(LANE.length).split(":"); lanes[Number(n)]!.after[k as "e" | "r" | "b" | "s"].push(kind === "loop-back" ? { ...t, back: tag } : t); continue; }
+        const id = `${f.node}->${t.node}${f.arm ? `:${f.arm}` : ""}${tag}`;
         if (seen.has(id)) continue;
         seen.add(id);
         edges.push({ id, from: f.node, to: t.node, ...(f.arm ? { arm: f.arm } : {}), ...(f.label ? { label: f.label } : {}), kind });
       }
     };
     /** `after`: what follows the try, for a catch that carries on instead of rethrowing. */
-    const lanes: Array<{ c: RDraft; body: Seq; parent?: string; of: string; after: Port[] }> = [];
+    const lanes: Array<{ c: RDraft; body: Seq; parent?: string; of: string; /** What each way out of the lane leads to: falling off its end, leaving the helper, break, continue. */ after: { e: Port[]; r: Port[]; b: Port[]; s: Port[] } }> = [];
+    const layLane = (lane: (typeof lanes)[number], id: string) => {
+      const b = laySeq(lane.body, id);
+      for (const [from, to] of [[b.exits, lane.after.e], [b.returns, lane.after.r], [b.breaks, lane.after.b], [b.skips, lane.after.s]] as const) {
+        connect(from, to.filter((t) => t.back === undefined));
+        for (const t of to) if (t.back !== undefined) connect(from, [t], "loop-back", t.back);
+      }
+    };
     const LANE = "\u0000lane";
     /** Where named steps are counted: the workflow, or the handler being laid out. */
     let named = name;
@@ -2640,7 +2879,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
 
     /** `returns`: ports that leave the inlined function they are in. `swb`: ports that leave the enclosing switch. */
-    interface Box { any: boolean; entries: Port[]; exits: Port[]; breaks: Port[]; returns: Port[]; swb: Port[] }
+    interface Box { any: boolean; entries: Port[]; exits: Port[]; breaks: Port[]; returns: Port[]; swb: Port[]; /** `continue` ends, for a finally that they pass through. */ skips: Port[] }
 
     function layItem(it: Item, parent?: string): Box {
       if (it.t === "node") {
@@ -2648,7 +2887,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const isEnd = it.node.kind === "end";
         const isBreak = isEnd && it.node.label === "Exit loop";
         if (it.node.kind === "continue-as-new") connect([{ node: n.id }], [{ node: startId }], "loop-back");
-        return { any: true, entries: [{ node: n.id }], exits: it.terminal || isEnd ? [] : [{ node: n.id }], breaks: isBreak ? [{ node: n.id }] : [], returns: [], swb: [] };
+        return { any: true, entries: [{ node: n.id }], exits: it.terminal || isEnd ? [] : [{ node: n.id }], breaks: isBreak ? [{ node: n.id }] : [], returns: [], swb: [], skips: isEnd && it.node.label === "Skip" ? [{ node: n.id }] : [] };
       }
       if (it.t === "frame") {
         const b = laySeq(it.body, parent);
@@ -2661,6 +2900,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const breaks: Port[] = [];
         const returns: Port[] = [];
         const swb: Port[] = [];
+        const skips: Port[] = [];
         for (const a of it.arms) {
           if (a.seq.items.length > 0) continue;
           const port = { node: n.id, arm: a.id, label: a.label };
@@ -2678,15 +2918,20 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
           exits.push(...b.exits);
           breaks.push(...b.breaks);
           returns.push(...b.returns);
+          skips.push(...b.skips);
           (it.sw ? exits : swb).push(...b.swb);
         }
-        return { any: true, entries: [{ node: n.id }], exits, breaks, returns, swb };
+        return { any: true, entries: [{ node: n.id }], exits, breaks, returns, swb, skips };
       }
       if (it.t === "group") {
         const id = take(`${parent ?? name}/${it.c.kind}`);
         addRegion(it.c, id, parent, true);
         const b = laySeq(it.body, id);
-        if (it.c.kind === "loop") return { ...b, exits: it.infinite ? b.breaks : [...b.exits, ...b.breaks], breaks: [] };
+        if (it.c.kind === "loop") {
+          // The round ends and the next one starts: an edge back to the first step, so the frame reads as a loop.
+          connect([...b.exits, ...b.skips], b.entries, "loop-back", "~next");
+          return { ...b, exits: it.infinite ? b.breaks : [...b.exits, ...b.breaks], breaks: [], skips: [] };
+        }
         return b;
       }
       if (it.t === "fork") {
@@ -2697,21 +2942,36 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const breaks: Port[] = [];
         const returns: Port[] = [];
         const swb: Port[] = [];
+        const skips: Port[] = [];
         it.arms.forEach((a, i) => {
           const rid = `${id}:${i + 1}`;
           addRegion({ kind: "arm", label: `branch ${i + 1}`, detail: "", loc: it.c.loc, of: id }, rid, id, true);
           const b = laySeq(a, rid);
-          entries.push(...b.entries); exits.push(...b.exits); breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb);
+          entries.push(...b.entries); exits.push(...b.exits); breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb); skips.push(...b.skips);
         });
-        return { any: true, entries, exits, breaks, returns, swb };
+        return { any: true, entries, exits, breaks, returns, swb, skips };
+      }
+      if (it.t === "fin") {
+        const b = laySeq(it.body, parent);
+        const fid = take(`${parent ?? name}/group`);
+        addRegion(it.lane.c, fid, parent, true);
+        const f = laySeq(it.lane.body, fid);
+        connect([...b.exits, ...b.returns, ...b.breaks, ...b.swb, ...b.skips], f.entries);
+        // After the finally, the flow goes wherever the way out it took was going.
+        const on = (ports: Port[]) => (ports.length > 0 ? f.exits : []);
+        return { any: true, entries: b.entries.length > 0 ? b.entries : f.entries, exits: b.exits.length > 0 || !b.any ? f.exits : [], breaks: [...on(b.breaks), ...f.breaks], returns: [...on(b.returns), ...f.returns], swb: [...on(b.swb), ...f.swb], skips: f.skips };
       }
       // try: the guarded steps in place, the compensation as a lane after the flow.
       const id = take(`${parent ?? name}/try`);
       addRegion(it.c, id, parent, true);
       const b = laySeq(it.body, id);
-      lanes.push({ c: it.lane.c, body: it.lane.body, ...(parent ? { parent } : {}), of: id, after: [] });
+      lanes.push({ c: it.lane.c, body: it.lane.body, ...(parent ? { parent } : {}), of: id, after: { e: [], r: [], b: [], s: [] } });
       // A catch that does not rethrow hands on to whatever follows the try: a stand-in port, wired when the lane is laid.
-      return it.lane.body.ends ? b : { ...b, exits: [...b.exits, { node: `${LANE}${lanes.length - 1}` }] };
+      // The same for a catch that returns from a helper, breaks or continues: it leads where that leads.
+      const o = leavesBy(it.lane.body);
+      const loopEnds = draftsOf(it.lane.body.items).filter((d) => d.kind === "end").map((d) => d.subtype);
+      const port = (k: string): Port[] => [{ node: `${LANE}${k}:${lanes.length - 1}` }];
+      return { ...b, exits: it.lane.body.ends ? b.exits : [...b.exits, ...port("e")], returns: o.fn ? [...b.returns, ...port("r")] : b.returns, breaks: loopEnds.includes("break") ? [...b.breaks, ...port("b")] : b.breaks, skips: loopEnds.includes("continue") ? [...b.skips, ...port("s")] : b.skips };
     }
 
     function laySeq(s: Seq, parent?: string): Box {
@@ -2720,21 +2980,35 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const breaks: Port[] = [];
       const returns: Port[] = [];
       const swb: Port[] = [];
+      const skips: Port[] = [];
       let any = false;
+      const asideExits: Port[] = [];
+      let carry: Port[] = [];
       for (const it of s.items) {
         if (it.t === "node" && it.node.dead) continue;
+        // An End after something that never hands on (an endless loop, arms that all end) is never reached: not drawn.
+        if (it.t === "node" && it.node.kind === "end" && prev && prev.length === 0) continue;
         const b = layItem(it, parent);
         if (!b.any && b.entries.length === 0) continue;
         if (prev) connect(prev, b.entries);
-        if (!entries) entries = b.entries;
-        prev = b.exits;
-        breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb);
+        if (carry.length > 0 && !(it.t === "group" && (it.aside || it.bypass))) { connect(carry, b.entries); carry = []; }
+        // Before the first step that hands on, everything laid is a way in (a background frame, then the main line).
+        if (!prev) entries = [...(entries ?? []), ...b.entries];
         any = true;
+        // A background frame is a side branch: the main line goes on from where it was.
+        if (it.t === "group" && it.aside) { asideExits.push(...b.exits); continue; }
+        // A loop that always leaves in its first round: the main line goes on from before it (no round), its own ways out are kept.
+        if (it.t === "group" && it.bypass) { breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb); skips.push(...b.skips); carry.push(...b.exits); continue; }
+        prev = b.exits;
+        breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb); skips.push(...b.skips);
       }
+      // Nothing but background frames: what follows can only be drawn after them.
+      if (!prev && asideExits.length > 0) prev = asideExits;
+      if (carry.length > 0) prev = [...(prev ?? []), ...carry];
       // A sequence that returns or throws hands nothing on; one that leaves a helper or a switch hands on to what follows that.
       if (s.ends && s.soft === "fn") returns.push(...(prev ?? []));
       if (s.ends && s.soft === "switch") swb.push(...(prev ?? []));
-      return { any, entries: entries ?? [], exits: s.ends ? [] : prev ?? [], breaks, returns, swb };
+      return { any, entries: entries ?? [], exits: s.ends ? [] : prev ?? [], breaks, returns, swb, skips };
     }
 
     const startId = `${name}/start`;
@@ -2742,12 +3016,19 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     body.push(startId);
     const main = laySeq(seq);
     connect([{ node: startId }], main.entries);
+    // The normal path ends by falling off the end of the function: an End there, so every path visibly ends.
+    if (main.exits.length > 0 || main.returns.length > 0) {
+      const endId = take(`${name}/end`);
+      nodes.push({ id: endId, kind: "end", subtype: "return", label: "End", labelSource: "derived", detail: "", loc: { ...locOf(fn), line: locOf(fn).endLine } });
+      body.push(endId);
+      connect([...main.exits, ...main.returns], [{ node: endId }]);
+    }
     // Compensation lanes, in the order their try was met. A lane may hold a try of its own.
     for (let i = 0; i < lanes.length; i++) {
       const lane = lanes[i]!;
       const id = take(`${lane.parent ?? name}/compensation`);
       addRegion({ ...lane.c, of: lane.of }, id, lane.parent, true);
-      connect(laySeq(lane.body, id).exits, lane.after);
+      layLane(lane, id);
     }
     // Handlers: listed beside the flow; a body that holds steps is its own region.
     const outHandlers: Handler[] = [];
@@ -2768,7 +3049,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
           const lane = lanes[i]!;
           const lid = take(`${lane.parent ?? rid}/compensation`);
           addRegion({ ...lane.c, of: lane.of }, lid, lane.parent ?? rid, true);
-          connect(laySeq(lane.body, lid).exits, lane.after);
+          layLane(lane, lid);
         }
         named = name;
         entry.region = rid;
@@ -2778,6 +3059,30 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     // Edges in reading order: by where they leave from, then where they go.
     const at = new Map(nodes.map((x, i) => [x.id, i]));
     edges.sort((x, y) => (at.get(x.from)! - at.get(y.from)!) || (at.get(x.to)! - at.get(y.to)!));
+    // The natural End is drawn only if some path reaches it (a catch that was to lead there may itself end the run).
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const n = nodes[i]!;
+      if (n.kind !== "end" || n.id.lastIndexOf("/end#") !== name.length || !n.id.startsWith(name) || edges.some((e) => e.to === n.id)) continue;
+      nodes.splice(i, 1);
+      const at = body.indexOf(n.id); if (at >= 0) body.splice(at, 1);
+    }
+    // Last check on the drawn graph: a decision whose arms all lead to the same node decides nothing. It goes; what led to it leads on.
+    for (let again = true; again; ) {
+      again = false;
+      for (const n of nodes) {
+        if (n.kind !== "decision") continue;
+        const out = edges.filter((e) => e.from === n.id);
+        if (out.length < 2 || new Set(out.map((e) => e.to)).size !== 1) continue;
+        const to = out[0]!.to;
+        for (const e of edges) if (e.to === n.id) e.to = to;
+        for (let i = edges.length - 1; i >= 0; i--) if (edges[i]!.from === n.id) edges.splice(i, 1);
+        for (let i = edges.length - 1; i >= 0; i--) if (edges.findIndex((x) => x.from === edges[i]!.from && x.to === edges[i]!.to && x.label === edges[i]!.label) !== i) edges.splice(i, 1);
+        nodes.splice(nodes.indexOf(n), 1);
+        for (const list of [body, ...regions.map((r) => r.children)]) { const at = list.indexOf(n.id); if (at >= 0) list.splice(at, 1); }
+        again = true;
+        break;
+      }
+    }
     return { name, ...(title ? { title } : {}), loc: locOf(fn), body, nodes, regions, edges, handlers: outHandlers };
   }
 
@@ -2850,7 +3155,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         if (it.node.kind === "unknown") t.unknown++; else if (it.node.kind !== "decision" && it.node.kind !== "end") t.real++;
         if (it.t === "branch") for (const a of it.arms) tally(a.seq, t);
       } else if (it.t === "fork") for (const a of it.arms) tally(a, t);
-      else { tally(it.body, t); if (it.t === "try") tally(it.lane.body, t); }
+      else { tally(it.body, t); if (it.t === "try" || it.t === "fin") tally(it.lane.body, t); }
     }
     return t;
   };
@@ -2892,6 +3197,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
   }
   for (const f of chosen) f.out = emit(finalName.get(f)!, f.ref.fn, f.seq, f.wf.handlers, titleOf(f.ref.fn));
+  // Mermaid refuses a diagram over 50,000 characters unless its `maxTextSize` is raised. Say so before a renderer does.
+  for (const f of chosen) {
+    const size = toMermaid(f.out!).length;
+    if (size > 45000) diagnostics.push({ severity: "warning", message: `${f.out!.name}: the Mermaid text is ${size} characters (${f.out!.nodes.length} nodes). Mermaid stops at 50,000 by default and will not draw it. Raise maxTextSize in the renderer, lower maxDepth in the config so deep helpers become one marked node each, or use the JSON output.`, file: f.file.rel });
+  }
   if (!explicit) {
     // Not silent about what was skipped: functions in workflow modules with nothing to draw.
     const quiet = new Map<FileInfo, string[]>();

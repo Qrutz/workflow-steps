@@ -12,7 +12,7 @@ flowchart TD
   n7["Publish report"]
   n8{"Audit workflow id set?"}
   n9>"Signal region done"]
-  subgraph r3["Undone if cancelled"]
+  subgraph r3["Handled if cancelled"]
     subgraph r4["Within 10 minutes"]
       n10{{"Wait for child"}}
     end

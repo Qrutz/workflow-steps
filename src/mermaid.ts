@@ -65,7 +65,9 @@ function drawWorkflow(wf: Workflow, prefix: string, pad: string, out: string[], 
   const shape = (node: StepNode): string => {
     const t = `"${text(node)}"`;
     switch (node.kind) {
-      case "start": case "end": case "continue-as-new": return `([${t}])`;
+      // Leaving a loop or skipping a round is not the end of the run: a flag, not the Start/End pill.
+      case "end": return node.subtype === "break" || node.subtype === "continue" ? `>${t}]` : `([${t}])`;
+      case "start": case "continue-as-new": return `([${t}])`;
       case "decision": return `{${t}}`;
       case "marker": return node.arms ? `{${t}}` : `[/${t}/]`;
       case "child": return `[[${t}]]`;
@@ -121,7 +123,8 @@ function drawWorkflow(wf: Workflow, prefix: string, pad: string, out: string[], 
 
   for (const e of wf.edges) {
     if (!ids.has(e.from) || !ids.has(e.to)) continue;
-    const label = e.kind === "loop-back" ? "next run" : e.label;
+    // A loop-back to the start is continue-as-new; any other one is the next round of a loop.
+    const label = e.kind !== "loop-back" ? e.label : e.id.endsWith("~next") ? (e.label ? `${e.label}, next round` : "next round") : "next run";
     const arrow = e.kind === "loop-back" ? "-.->" : "-->";
     out.push(`${pad}${ids.get(e.from)} ${arrow}${label ? `|"${mermaidText(label)}"|` : ""} ${ids.get(e.to)}`);
   }

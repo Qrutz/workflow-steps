@@ -1,5 +1,5 @@
 {
-  "irVersion": "1.1",
+  "irVersion": "1.2",
   "generator": {
     "name": "workflow-steps",
     "version": "0.1.0"
@@ -362,6 +362,12 @@
           "kind": "flow"
         },
         {
+          "id": "cart/activity:applyChange#1->cart/activity:applyChange#1~next",
+          "from": "cart/activity:applyChange#1",
+          "to": "cart/activity:applyChange#1",
+          "kind": "loop-back"
+        },
+        {
           "id": "cart/activity:applyChange#1->cart/loop#1/decision#1",
           "from": "cart/activity:applyChange#1",
           "to": "cart/loop#1/decision#1",
@@ -388,6 +394,14 @@
           "from": "cart/activity:checkoutCart#1",
           "to": "cart/loop#1/decision#1:yes/end#1",
           "kind": "flow"
+        },
+        {
+          "id": "cart/loop#1/decision#2->cart/loop#1/wait#1:no~next",
+          "from": "cart/loop#1/decision#2",
+          "to": "cart/loop#1/wait#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "loop-back"
         },
         {
           "id": "cart/loop#1/decision#2->cart/activity:saveSnapshot#1:yes",

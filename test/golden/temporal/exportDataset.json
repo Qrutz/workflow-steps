@@ -1,5 +1,5 @@
 {
-  "irVersion": "1.1",
+  "irVersion": "1.2",
   "generator": {
     "name": "workflow-steps",
     "version": "0.1.0"
@@ -17,6 +17,7 @@
         "exportDataset/activity:readFeatureFlag#1",
         "exportDataset/activity:startExport#1",
         "exportDataset/try#1",
+        "exportDataset/end#1",
         "exportDataset/compensation#1"
       ],
       "nodes": [
@@ -265,6 +266,19 @@
           ]
         },
         {
+          "id": "exportDataset/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "detail": "",
+          "loc": {
+            "file": "polling.ts",
+            "line": 46,
+            "endLine": 46
+          }
+        },
+        {
           "id": "exportDataset/compensation#1/decision#1",
           "kind": "decision",
           "subtype": "if",
@@ -357,6 +371,19 @@
               "via": []
             }
           ]
+        },
+        {
+          "id": "exportDataset/compensation#1/end#1",
+          "kind": "end",
+          "subtype": "fail",
+          "label": "Fail",
+          "labelSource": "derived",
+          "region": "exportDataset/compensation#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 44,
+            "endLine": 44
+          }
         }
       ],
       "regions": [
@@ -433,7 +460,8 @@
           "detail": "the catch block",
           "children": [
             "exportDataset/compensation#1/decision#1",
-            "exportDataset/compensation#1/decision#2"
+            "exportDataset/compensation#1/decision#2",
+            "exportDataset/compensation#1/end#1"
           ],
           "of": "exportDataset/try#1",
           "loc": {
@@ -565,6 +593,18 @@
           "kind": "flow"
         },
         {
+          "id": "exportDataset/try#1/loop#1/timer#1->exportDataset/activity:getExportStatus#1~next",
+          "from": "exportDataset/try#1/loop#1/timer#1",
+          "to": "exportDataset/activity:getExportStatus#1",
+          "kind": "loop-back"
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/timer#1->exportDataset/end#1",
+          "from": "exportDataset/try#1/loop#1/timer#1",
+          "to": "exportDataset/end#1",
+          "kind": "flow"
+        },
+        {
           "id": "exportDataset/compensation#1/decision#1->exportDataset/activity:cancelExport#1:yes",
           "from": "exportDataset/compensation#1/decision#1",
           "to": "exportDataset/activity:cancelExport#1",
@@ -592,6 +632,20 @@
           "to": "exportDataset/activity:notifySupport#1",
           "arm": "yes",
           "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/compensation#1/decision#2->exportDataset/compensation#1/end#1:no",
+          "from": "exportDataset/compensation#1/decision#2",
+          "to": "exportDataset/compensation#1/end#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/activity:notifySupport#1->exportDataset/compensation#1/end#1",
+          "from": "exportDataset/activity:notifySupport#1",
+          "to": "exportDataset/compensation#1/end#1",
           "kind": "flow"
         }
       ],

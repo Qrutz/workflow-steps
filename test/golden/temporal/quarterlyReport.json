@@ -1,5 +1,5 @@
 {
-  "irVersion": "1.1",
+  "irVersion": "1.2",
   "generator": {
     "name": "workflow-steps",
     "version": "0.1.0"
@@ -338,7 +338,7 @@
         {
           "id": "quarterlyReport/try#1",
           "kind": "try",
-          "label": "Undone if cancelled",
+          "label": "Handled if cancelled",
           "detail": "the steps the catch block guards",
           "children": [
             "quarterlyReport/try#1/scope#1"

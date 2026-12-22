@@ -16,7 +16,7 @@ export interface StepsConfig {
   rules?: StepRule[];
   /** One-argument value wrappers whose name says nothing: `text(order.id)` reads as "id". */
   passthrough?: string[];
-  /** How deep helper calls are followed. Default 8. */
+  /** How deep helper calls are followed. Default 16. */
   maxDepth?: number;
 }
 

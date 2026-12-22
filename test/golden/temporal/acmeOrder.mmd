@@ -8,6 +8,7 @@ flowchart TD
   n7(["End"])
   n8{{"Wait 10 minutes"}}
   n9["? Ship"]:::unknown
+  n10(["End"])
   n1 --> n2
   n2 --> n3
   n3 -->|"yes"| n4
@@ -17,4 +18,5 @@ flowchart TD
   n5 -->|"no"| n8
   n6 --> n7
   n8 --> n9
+  n9 --> n10
   classDef unknown stroke-dasharray: 4 3

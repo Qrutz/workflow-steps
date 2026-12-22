@@ -12,13 +12,13 @@ flowchart TD
     n10{"Not fixed or cancelled?"}
     n11["Revoke access"]
     n12(["End"])
-    n13(["Skip"])
+    n13>"Skip"]
     subgraph r2["First to finish"]
       n14{{"Billing period"}}
       n15{{"Wait for cancel"}}
     end
     n16{"Not cancelled?"}
-    n17(["Exit loop"])
+    n17>"Exit loop"]
     n18["Send renewal reminder"]
   end
   subgraph r3["Runs even if cancelled"]
@@ -48,10 +48,12 @@ flowchart TD
   n10 -->|"yes"| n11
   n10 -->|"no"| n13
   n11 --> n12
+  n13 -.->|"next round"| n6
   n14 --> n16
   n15 --> n16
   n16 -->|"no"| n17
   n16 -->|"yes"| n18
   n17 --> n19
+  n18 -.->|"next round"| n6
   n18 --> n19
   n19 --> n20

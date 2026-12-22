@@ -32,9 +32,15 @@ const acts = proxyActivities<typeof activities>({ startToCloseTimeout: "1 minute
 
 /** One workflow function `main` written against plain Temporal. */
 const inlineOrphans: string[] = [];
+const inlineIdle: string[] = [];
+/** Decisions whose arms all lead to the same place: they change nothing about which steps run. */
+function idleDecisions(w: Workflow): string[] {
+  return w.nodes.filter((n) => n.kind === "decision").filter((n) => { const out = w.edges.filter((e) => e.from === n.id); return out.length >= 2 && new Set(out.map((e) => e.to)).size === 1; }).map((n) => n.id);
+}
 function ir(body: string, prelude = "", files: Record<string, string> = {}, config?: StepsConfig): StepsIR {
   const out = analyseSource(`${PRELUDE}\n${prelude}\nexport async function main(input: any) {\n${body}\n}`, { files, ...(config ? { config } : {}) });
   for (const w of out.workflows) for (const id of orphans(w)) inlineOrphans.push(`${id} in: ${body.slice(0, 80)}`);
+  for (const w of out.workflows) for (const id of idleDecisions(w)) inlineIdle.push(`${id} in: ${body.slice(0, 80)}`);
   return out;
 }
 function one(body: string, prelude = "", files: Record<string, string> = {}): Workflow {
@@ -213,7 +219,7 @@ section("decisions: only where they change which steps run");
   check("an if with no step in either arm is invisible", !has(noSteps, "decision"), labels(noSteps));
 
   const throwOnly = one(`const r = await charge(1); if (!r.ok) throw new Error(r.error); if (input.bad) throw ApplicationFailure.nonRetryable("bad input");`);
-  check("a guard that only throws is invisible", !has(throwOnly, "decision") && !has(throwOnly, "end"), throwOnly.nodes.map((n) => n.label));
+  check("a guard that only throws is invisible", !has(throwOnly, "decision") && !throwOnly.nodes.some((n) => n.subtype === "fail"), throwOnly.nodes.map((n) => n.label));
 
   const guard = one(`if (input.status !== "open") return; await charge(1);`);
   check("an early return is a decision whose arm ends", guard.nodes.find((n) => n.kind === "decision")?.label === "Status is open?" && has(guard, "end", "return"), guard.nodes.map((n) => n.label));
@@ -240,7 +246,7 @@ section("loops, parallel, race");
 {
   const loop = one(`for (const line of input.lines) { await charge(line); await ship(line); }`);
   check("a loop with steps is one region, never unrolled", region(loop, "loop").length === 1 && region(loop, "loop")[0]!.label === "For each line" && steps(loop).length === 2, loop.regions);
-  check("a loop adds no back edge: the region says it repeats", loop.edges.every((e) => e.kind === "flow") && !loop.edges.some((e) => e.from === steps(loop)[1]!.id && e.to === steps(loop)[0]!.id), loop.edges.map((e) => e.id));
+  check("a loop has one edge back from its last step to its first, marked loop-back", loop.edges.filter((e) => e.kind === "loop-back").length === 1 && loop.edges.some((e) => e.kind === "loop-back" && e.id.endsWith("~next") && e.from === steps(loop)[1]!.id && e.to === steps(loop)[0]!.id) && toMermaid(loop).includes('-.->|"next round"|'), loop.edges.map((e) => e.id));
   const empty = one(`let total = 0; for (const l of input.lines) { total += l.q; } await charge(total);`);
   check("a loop without steps is invisible", empty.regions.length === 0, empty.regions);
   const wh = one(`while (input.left > 0) { await charge(1); }\n  for (;;) { const ok = await condition(() => input.go, "1 day"); if (!ok) break; await ship(1); }`);
@@ -269,10 +275,10 @@ section("try / catch, cancellation scopes, compensation");
   const comp = region(saga, "compensation")[0];
   check("a catch that holds steps is a compensation region", comp?.subtype === "on-error" && comp?.label === "If a step fails", comp);
   check("it points at the try region it guards", !!tryR && comp?.of === tryR.id && saga.nodes.filter((n) => n.region === tryR.id).map((n) => n.label).join() === "Ship,Notify", [tryR, comp]);
-  check("the compensation is not wired into the main line by an edge", saga.edges.every((e) => !e.to.startsWith(comp!.id) || e.from.startsWith(comp!.id)), saga.edges.map((e) => e.id));
+  check("the compensation is not wired into the main line by an edge", saga.edges.every((e) => !e.to.startsWith(comp!.id) || e.from.startsWith(comp!.id) || comp!.children.includes(e.from)), saga.edges.map((e) => e.id));
 
   const stop = one(`try { await charge(1); await ship(1); } catch (err) { if (!isCancellation(err)) throw err; await CancellationScope.nonCancellable(async () => { await refund(1); }); throw err; }`);
-  check("a catch that only lets a cancellation through is an on-cancel compensation", region(stop, "compensation")[0]?.subtype === "on-cancel" && region(stop, "scope").length === 0 && steps(stop).some((n) => n.label === "Refund" && n.region === region(stop, "compensation")[0]!.id), stop.regions);
+  check("a catch that only lets a cancellation through is an on-cancel compensation", region(stop, "compensation")[0]?.subtype === "on-cancel" && region(stop, "scope")[0]?.subtype === "non-cancellable" && region(stop, "scope")[0]?.parent === region(stop, "compensation")[0]!.id && steps(stop).some((n) => n.label === "Refund" && n.region === region(stop, "scope")[0]!.id), stop.regions);
 
   const mixed = one(`try { await charge(1); await ship(1); } catch (err) { if (isCancellation(err)) { await refund(1); } await notify(1); throw err; }`);
   check("a catch that also handles failures is on-error, with the cancellation test as a decision inside", region(mixed, "compensation")[0]?.subtype === "on-error" && mixed.nodes.some((n) => n.kind === "decision" && n.region === region(mixed, "compensation")[0]!.id), mixed.regions);
@@ -308,7 +314,7 @@ section("helpers: inlined when they hold steps, invisible when they do not");
 {
   const helper = one(`await stamp(input); await noisy(); const s = describe(input);`,
     `async function stamp(o: any) { if (o.done) return; await charge(o); }\nasync function noisy() { log.info("x"); }\nconst describe = (o: any) => String(o);`);
-  check("a helper's early return is a decision: the step after it is conditional", steps(helper).filter((n) => n.kind !== "decision").length === 1 && steps(helper).some((n) => n.name === "charge") && has(helper, "decision") && !has(helper, "end"), helper.nodes.map((n) => n.label));
+  check("a helper's early return is a decision: the step after it is conditional", steps(helper).filter((n) => n.kind !== "decision").length === 1 && steps(helper).some((n) => n.name === "charge") && has(helper, "decision") && helper.nodes.filter((n) => n.kind === "end").length === 1, helper.nodes.map((n) => n.label));
 
   const twice = one(`// Reserve stock\n  await move(input, -1);\n  await charge(1);\n  await move(input, 1);`, `async function move(order: any, by: number) { await audit(order); await ship(by); }`);
   const groups = region(twice, "group");
@@ -335,6 +341,13 @@ section("helpers: inlined when they hold steps, invisible when they do not");
 
   const deep = analyseSource(`${PRELUDE}\nasync function a() { await b(); }\nasync function b() { await c(); }\nasync function c() { await charge(1); }\nexport async function main() { await a(); }`, { config: { maxDepth: 2 } }).workflows[0]!;
   check("past the depth limit a helper with steps is unknown, not dropped", deep.nodes.some((n) => n.kind === "unknown" && n.unknown?.code === "depth-limit"), deep.nodes);
+  const deeper = analyseSource(`${PRELUDE}\nasync function a() { await b(); }\nasync function b() { await c(); }\nasync function c() { await d(); }\nasync function d() { await charge(1); }\nexport async function main() { await a(); }`, { config: { maxDepth: 2 } }).workflows[0]!;
+  check("past the depth limit a helper that only calls helpers with steps is unknown too", deeper.nodes.some((n) => n.unknown?.code === "depth-limit"), deeper.nodes.map((n) => n.label));
+  const chain = (n: number, calls: number) => `${PRELUDE}\n${Array.from({ length: n }, (_, i) => `async function h${i}() { ${i === n - 1 ? "await charge(1);" : `await h${i + 1}(); `.repeat(calls)} }`).join("\n")}\nexport async function main() { await h0(); }`;
+  const twelve = analyseSource(chain(12, 1)).workflows[0]!;
+  check("twelve helpers deep is followed by default", steps(twelve).some((n) => n.name === "charge") && !twelve.nodes.some((n) => n.kind === "unknown"), twelve.nodes.map((n) => n.label));
+  const fan = analyseSource(chain(14, 2)).workflows[0]!;
+  check("helpers that fan out stop at the helper-call budget and say so", fan.nodes.some((n) => n.unknown?.code === "depth-limit" && n.unknown.message.includes("helper calls are followed in one workflow")) && fan.nodes.length < 20000, fan.nodes.length);
 }
 
 section("unknown: drawn with a reason, never guessed");
@@ -799,6 +812,98 @@ section("field: what real code does");
   check("c-9 a catch that carries on flows to what follows the try", edge(wf(i, "swallowWorkflow"), "Record error", "After"), mm(i, "swallowWorkflow"));
   i = fld("samples-9-finally-drawn-as-next-step.ts", "c-11-finally.ts");
   check("samples-9 c-11 a finally block is framed as running on failure too", wf(i, "workThenCleanup").regions.some((r) => r.kind === "group" && r.subtype === "finally") && wf(i, "finallyWorkflow").regions.some((r) => r.subtype === "finally"), wf(i, "workThenCleanup").regions);
+  i = fld("b-6-unawaited-scope-run-drawn-sequential.ts");
+  { const w = wf(i, "workWithWatchdog"); const bg = w.regions.find((r) => r.subtype === "background");
+    check("b-6 a scope started without await is a background frame beside the body", !!bg && edge(w, "Start", "Wait 1 hour") && edge(w, "Start", "Do work") && !edge(w, "Close out", "Do work"), mm(i, "workWithWatchdog")); }
+  i = fld("b-26-unawaited-loop-start-drawn-sequential.ts");
+  check("b-26 a loop that only starts steps is a parallel region", wf(i, "startAllThenWait").regions.some((r) => r.kind === "parallel" && r.label === "For each item, in parallel") && edge(wf(i, "startAllThenWait"), "Do item", "Finish"), mm(i, "startAllThenWait"));
+  i = fld("r2-b-42-unawaited-pool.ts");
+  check("b-42 a hand-written pool is a parallel region, not a background frame", wf(i, "fanOutWorkflow").regions.some((r) => r.kind === "parallel") && !wf(i, "fanOutWorkflow").regions.some((r) => r.subtype === "background"), mm(i, "fanOutWorkflow"));
+  { const w = one(`void charge(1); await ship(2);`); const j = one(`const p = charge(1); await p; await ship(2);`); const k = one(`const p = charge(1); await ship(2); await p;`);
+    check("a step started with void is in the background; the next step does not wait for it", w.regions.some((r) => r.subtype === "background") && w.edges.some((e) => e.from.endsWith("/start") && w.nodes.find((n) => n.id === e.to)?.name === "ship"), toMermaid(w));
+    check("a promise awaited straight away is a plain step", !j.regions.some((r) => r.subtype === "background"), toMermaid(j));
+    check("an awaited step under a cast is a plain step", !one(`const r = (await charge(1)) as number; await ship(r);`).regions.some((r) => r.subtype === "background"), "");
+    check("a promise awaited after other steps ran beside them", k.regions.some((r) => r.subtype === "background"), toMermaid(k)); }
+  i = fld("r2-samples-1-package-work-consumed.ts");
+  { const unk = (n: string) => wf(i, n).nodes.filter((x) => x.unknown?.code === "opaque-call").map((x) => x.label).join(",");
+    check("samples-1 for await over a package call is unknown, not dropped", unk("a") === "? Run async" || unk("a") === "Run async", unk("a"));
+    check("samples-1 for await over a stream property of a package value is unknown", unk("b").includes("Text stream"), unk("b"));
+    check("samples-1 a package promise held in a variable and awaited later is unknown", unk("c") !== "" && unk("i") !== "", [unk("c"), unk("i")]);
+    check("samples-1 package calls in Promise.all are unknown, one per call", unk("d").split(",").length === 2, unk("d"));
+    check("samples-1 package calls returned from a joined map callback are unknown", unk("e") !== "" && unk("g") !== "", [unk("e"), unk("g")]);
+    check("samples-1 .then on a package call adds no second unknown", unk("f").split(",").length === 1, unk("f")); }
+  { const src = (decl: string) => `import { Agent } from "some-agent-sdk";\nimport { sleep } from "@temporalio/workflow";\nexport async function main(p: string) { ${decl} await sleep(1000); if (p) { agent = new Agent({}); } await agent!.invoke(p); }`;
+    const lbl = (d: string) => analyseSource(src(d)).workflows[0]?.nodes.filter((n) => n.unknown).map((n) => n.label).join(",");
+    check("samples-4 a let declared empty and assigned once stands for that value", lbl("let agent: Agent | undefined;") === "Invoke" && lbl("let agent: Agent | null = null;") === "Invoke", [lbl("let agent: Agent | undefined;"), lbl("let agent: Agent | null = null;")]); }
+  { const w = one(`for (const x of input.items) { await charge(x); return; } await ship(1);`);
+    const end = w.nodes.find((n) => n.kind === "end");
+    check("samples-7 a loop body that always returns ends there; the step after the loop is reached only past the loop", !!end && w.edges.some((e) => e.to === end!.id && w.nodes.find((n) => n.id === e.from)?.name === "charge") && !w.edges.some((e) => w.nodes.find((n) => n.id === e.from)?.name === "charge" && w.nodes.find((n) => n.id === e.to)?.name === "ship") && w.edges.some((e) => e.from.endsWith("/start") && w.nodes.find((n) => n.id === e.to)?.name === "ship"), toMermaid(w));
+    const h = one(`await once(input.items); await ship(1);`, `async function once(xs: string[]) { let n = 0; while (n < 3) { n++; try { await charge(n); await refund(n); return; } catch (e) { if (n === 3) throw e; } } }`);
+    check("samples-7 a retry loop in a helper: its return leaves the helper and goes on", h.edges.some((e) => h.nodes.find((n) => n.id === e.from)?.name === "refund" && h.nodes.find((n) => n.id === e.to)?.name === "ship"), toMermaid(h));
+    check("samples-7 no node is cut off by a loop that returns", orphans(w).length === 0 && orphans(h).length === 0, [orphans(w), orphans(h)]); }
+  { const act = (mod: string) => analyseSource(`import { Thing } from "${mod}";\nexport async function chargeCard(id: string) { const t = new Thing(); await new Promise((r) => setTimeout(r, 1000)); return id; }`).workflows.length;
+    check("samples-3 a /client, /worker or /activity subpath of a Temporal package is host code: no workflow, no timer from setTimeout", act("@temporalio/workflow-streams/client") === 0 && act("@temporalio/some-plugin/worker") === 0 && act("@temporalio/some-plugin/activities") === 0 && act("@temporalio/workflow-streams") === 1, [act("@temporalio/workflow-streams/client"), act("@temporalio/some-plugin/worker"), act("@temporalio/workflow-streams")]); }
+  { const w = analyseSource(`import * as wf from "@temporalio/workflow";\ndeclare const service: any;\nconst nexus = wf.createNexusServiceClient({ service, endpoint: "ep" });\nexport async function main() { const [first, , third] = await Promise.all([nexus.startOperation("bill", {}), wf.sleep(1), nexus.startOperation("ship", {})]); await first.result(); await third.result(); }`).workflows[0]!;
+    const waits = w.nodes.filter((n) => n.kind === "wait").map((n) => `${n.label}:${n.subtype}`).join(",");
+    check("samples-2 a handle destructured from Promise.all keeps what it is a handle of", waits === "Wait for bill:nexus-result,Wait for ship:nexus-result", waits); }
+  { const src = (reg: string) => `import { Agent } from "some-agent-sdk";\nimport { proxyActivities } from "@temporalio/workflow";\nconst { lookUp, save } = proxyActivities<any>({ startToCloseTimeout: "1m" });\nexport async function main(p: string) { const agent = new Agent({}); ${reg} await save(p); const out = await agent.run(p); return out; }`;
+    for (const [how, reg] of [["a const", `const t = { name: "x", handler: async (q: string) => lookUp(q) }; const reg = agent.define({ name: "look", onCall: async (q: string) => lookUp(q) });`], ["a statement", `agent.addTool({ name: "look", onCall: async (q: string) => lookUp(q) });`]] as const) {
+      const w = analyseSource(src(reg)).workflows[0]!;
+      const id = (n: string) => w.nodes.find((x) => x.name === n)?.id;
+      check(`samples-5 a callback handed over in ${how} is a side frame, not a step before the next one`, !!id("lookUp") && !w.edges.some((e) => e.from === id("lookUp") && e.to === id("save")) && w.edges.some((e) => e.from.endsWith("/start") && e.to === id("save")) && orphans(w).length === 0, toMermaid(w));
+    } }
+  { const w = one(`const undo: Array<() => Promise<void>> = []; try { await charge(1); undo.push(() => refund(1)); await ship(1); undo.push(() => notify(1)); await audit(1); } catch (e) {\n// something broke, roll it all back\nawait rollback(undo); throw e; }`, `async function rollback(list: Array<() => Promise<void>>) { if (list.length > 0) { for (const u of list.reverse()) await u(); } }`);
+    const id = (n: string) => w.nodes.find((x) => x.name === n)?.id;
+    check("samples-6 closures run from a list are drawn with no order between them, in a frame that says so", w.regions.some((r) => r.subtype === "registered") && !!id("refund") && !!id("notify") && !w.edges.some((e) => e.kind === "flow" && ((e.from === id("refund") && e.to === id("notify")) || (e.from === id("notify") && e.to === id("refund")))), toMermaid(w));
+    check("samples-6 a comment on a call does not name a decision inside the helper", !w.nodes.some((n) => n.kind === "decision" && n.labelSource === "comment"), w.nodes.filter((n) => n.kind === "decision").map((n) => n.label)); }
+  { const src = (body: string) => `import { memo } from "some-lib";\nimport { proxyActivities } from "@temporalio/workflow";\nconst { lookUp } = proxyActivities<any>({ startToCloseTimeout: "1m" });\nconst tidy = memo((t: string) => t.trim());\nconst fetchIt = memo(async (t: string) => lookUp(t), { name: "fetch" });\nexport async function main(p: string) { ${body} }`;
+    const w = analyseSource(src(`const a = await tidy(p); await fetchIt(a);`)).workflows[0]!;
+    check("samples-11 a package wrapper around a function written here is followed into that function", w.nodes.filter((n) => n.kind === "unknown").length === 0 && w.nodes.some((n) => n.name === "lookUp"), w.nodes.map((n) => n.label)); }
+  { const w = one(`try { await charge(1); await ship(1); } catch (e) { if (isCancellation(e)) { await CancellationScope.nonCancellable(async () => { await refund(1); }); } throw e; }`);
+    const sc = w.regions.find((r) => r.subtype === "non-cancellable");
+    check("samples-8 a non-cancellable scope inside a cancel handler keeps its frame", !!sc && sc.children.some((c) => c.includes("refund")), w.regions.map((r) => [r.label, r.children])); }
+  { const helpers = `function isClean(values: string[]): boolean { if (values.length > 100) return false; for (const v of values) { if (v.length === 0) return false; } return true; }
+function pick(a: number, b: number) { switch (a) { case 1: return b; default: if (b > 2) { return a; } return 0; } }
+async function guarded(n: number) { if (n < 0) return; if (n > 9) { n = 9; } await charge(n); if (n === 3) return; await refund(n); }`;
+    const quiet = one(`const ok = isClean(input.items); const s = input.items.sort((x, y) => pick(x.length, y.length)); await charge(1); if (isClean(s)) { input.items.map((v) => (v.length > 2 ? v : "")); } await ship(1);`, helpers);
+    check("c-1 code with no step draws nothing, through helpers, callbacks and loops", quiet.nodes.map((n) => n.label).join(",") === "Start,Charge,Ship,End" && quiet.regions.length === 0, toMermaid(quiet));
+    const mixedH = one(`await guarded(input.n); await ship(1);`, helpers);
+    const dec = mixedH.nodes.filter((n) => n.kind === "decision");
+    check("c-1 in a helper with steps, an early return that skips a step stays a decision; a branch that changes no step goes", dec.length === 2 && orphans(mixedH).length === 0, toMermaid(mixedH)); }
+  { const h = `async function retry(n: number) { for (let k = 0; k < n; k++) { try { return await charge(k); } catch (e) { if (k < n - 1) { await sleep(1000); } } } throw new Error("gave up"); }
+async function route(t: string) { switch (t) { case "a": await ship(1); return 1; case "bad": throw new Error("bad"); default: return 0; } }`;
+    const r = one(`await retry(3); await ship(1);`, h);
+    check("b-1 a retry helper that gives up ends in Fail, it does not carry on", r.nodes.some((n) => n.kind === "end" && n.subtype === "fail") && orphans(r).length === 0, toMermaid(r));
+    const sw = one(`const x = await route(input.t); if (input.ok) { await charge(1); } else { throw new Error("no"); } await refund(1);`, h);
+    check("b-43 a switch case or an else arm that only throws is a Fail end", sw.nodes.filter((n) => n.subtype === "fail").length === 2, toMermaid(sw));
+    const g = one(`const v = await charge(1); if (!v) throw new Error("none"); try { await ship(1); throw new Error("x"); } catch (e) { await refund(1); } await notify(1);`);
+    check("a plain guard and a throw that a catch takes are still not drawn as Fail", !g.nodes.some((n) => n.subtype === "fail"), toMermaid(g));
+    const after = one(`if (input.a) { await charge(1); throw new Error("stop"); } await ship(1);`);
+    check("b-50 a throw after steps in an arm is a Fail end", after.edges.some((e) => after.nodes.find((n) => n.id === e.from)?.name === "charge" && after.nodes.find((n) => n.id === e.to)?.subtype === "fail"), toMermaid(after)); }
+  { const h = `async function attempt(n: number) { try { await charge(n); await ship(n); } catch { await refund(n); return "failed"; } return "ok"; }`;
+    const w = one(`const r = await attempt(1); await notify(1);`, h);
+    const e = (a: string, b: string) => w.edges.some((x) => w.nodes.find((n) => n.id === x.from)?.name === a && w.nodes.find((n) => n.id === x.to)?.name === b);
+    check("b-21 a return in a helper's catch leads on to what follows the helper", e("refund", "notify") && e("ship", "notify") && orphans(w).length === 0, toMermaid(w));
+    const l = one(`for (const x of input.items) { try { await charge(x); await ship(x); } catch { await refund(x); break; } } await notify(1);`);
+    check("c-17 a break in a catch leads to what follows the loop", l.edges.some((x) => l.nodes.find((n) => n.id === x.from)?.subtype === "break" && l.nodes.find((n) => n.id === x.to)?.name === "notify") && orphans(l).length === 0, toMermaid(l)); }
+  { const h = `type A = { charge(n: number): Promise<void>; ship(n: number): Promise<void> };
+async function viaMember(p: { acts: A }) { await p.acts.charge(1); }
+async function viaLocal(p: { acts: A; n: number }) { const { acts, n } = p; await acts.ship(n); }
+async function viaPattern({ acts }: { acts: A }) { await acts.charge(2); }
+async function mid(acts: A) { await viaMember({ acts }); await viaLocal({ acts, n: 1 }); await viaPattern({ acts }); }
+async function lost(ctx: { deps: { acts: A } }) { await ctx.deps.acts.charge(3); }`;
+    const w = one(`await mid({ charge, ship }); await mid({ ...{ charge, ship } });`, h);
+    check("c-6 activities handed on inside parameter objects are followed: member, destructured local, destructured parameter, spread", steps(w).map((n) => n.name).join(",") === "charge,ship,charge,charge,ship,charge", steps(w).map((n) => n.name));
+    const u = one(`await lost(input as any);`, h);
+    check("c-6 an awaited call on a member of a parameter that cannot be traced is unknown", u.nodes.some((n) => n.unknown?.code === "opaque-call"), u.nodes.map((n) => n.label)); }
+  i = fld("b-65-continue-skips-finally.ts");
+  check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
+  const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);
+  check("a return inside a try in a helper passes through the finally, then goes on", edge(finRet, "Not done?", "Refund") && edge(finRet, "Refund", "Ship") && orphans(finRet).length === 0, toMermaid(finRet));
+  const dead = one(`if (input.old) return legacy(); await ship(1);`, `async function legacy(): Promise<never> { while (true) { await charge(1); } }`);
+  check("no End is drawn after a loop that never exits", orphans(dead).length === 0 && dead.nodes.filter((n) => n.kind === "end").length === 1 && !dead.edges.some((e) => e.kind === "flow" && dead.nodes.find((n) => n.id === e.from)?.name === "charge"), toMermaid(dead));
+  const canTry = one(`try { await charge(1); await ship(1); return continueAsNew(); } catch (e) { await refund(1); throw e; }`);
+  check("a try that ends in continue-as-new gets no second End", orphans(canTry).length === 0 && !canTry.nodes.some((n) => n.kind === "end" && n.label === "End"), toMermaid(canTry));
   i = fld("samples-3-saga-compensation-array-dropped.ts");
   check("samples-3 a saga: compensations pushed to a list are drawn where the list is run", region(wf(i, "openAccount"), "try").length === 1 && region(wf(i, "openAccount"), "compensation").length === 1 && labels(wf(i, "openAccount")).join() === "Create account,Add address,Add client,Clear postal addresses,Remove client" && unknowns(wf(i, "openAccount")).length === 0, mm(i, "openAccount"));
   const lost = one(`const undo: Array<() => Promise<void>> = []; await charge(1); undo.push(() => refund(1)); await ship(1);`);
@@ -847,6 +952,8 @@ section("field: what real code does");
   // Detection
   i = fld("samples-1-client-function-takes-workflow.ts");
   check("samples-1 client code that starts a workflow by reference does not take it over", names(i) === "realWorkflow", names(i));
+  const wrapper = analyseSource(`${PRELUDE}\nexport async function job() { await charge(1); }\nexport async function main(pool: any) { await pool.execute(job); await ship(1); }`).workflows.find((w) => w.name === "main")!;
+  check("a local wrapper with a client-like method name does not lose the steps handed to it", labels(wrapper).includes("Charge") && wrapper.regions.some((r) => r.subtype === "callback"), wrapper.nodes.map((n) => n.label));
   i = fld("c-13-client-start-hides-workflow", "b-4-client-execute-in-test-helper");
   check("c-13 b-4 a client or test file beside the workflows changes nothing", names(i) === "broadcast,startVmWorkflow,stopVmWorkflow", names(i));
   i = fld("c-7-client-handle-result.ts", "b-46-non-temporal-functions-detected.ts", "b-23-early-return-false-positive.ts", "b-70-zero-step-function-reported-as-workflow.ts", "c-5-activity-file-false-positive", "b-47-duplicate-warning-for-non-workflow");
@@ -881,6 +988,17 @@ section("field: what real code does");
   check(`every node of all ${all.workflows.length} field workflows is reachable from the start, or sits in a handler or compensation`, bad.length === 0, bad);
   check("every field diagram passes the Mermaid lint and the schema", all.workflows.every((w) => lintMermaid(toMermaid(w)).length === 0) && validate(JSON.parse(readFileSync(join(pkg, "schema/ir.schema.json"), "utf8")), JSON.parse(toJSON(all))).length === 0, all.workflows.filter((w) => lintMermaid(toMermaid(w)).length > 0).map((w) => lintMermaid(toMermaid(w))));
   check("the invariant holds for every inline workflow in this file", inlineOrphans.length === 0, inlineOrphans);
+  check("no decision in this file has arms that all lead to the same place", inlineIdle.length === 0, inlineIdle);
+  { const lab = (c: string) => steps(one(`// ${c}\nawait charge(1);`))[0]?.label;
+    check("a comment label drops a list marker and a closing aside in brackets", lab("2) Take the payment (survives restarts).") === "Take the payment" && lab("- Take the payment") === "Take the payment" && lab("1. Take the payment") === "Take the payment", [lab("2) Take the payment (survives restarts)."), lab("- Take the payment")]);
+    const t = analyseSource(`${PRELUDE}\n/**\n * Charges the customer and then\n * ships the order. Second sentence here.\n *\n * More.\n */\nexport async function main() { await charge(1); }`).workflows[0]!;
+    check("a workflow title is the first sentence of the doc comment, also when it wraps", t.title === "Charges the customer and then ships the order", t.title); }
+  { const plain = one(`await charge(1); if (input.a) { await ship(1); return; } await refund(1);`);
+    const ends = plain.nodes.filter((n) => n.kind === "end");
+    check("the normal path ends in an End node, as an early return does", ends.length === 2 && plain.edges.some((e) => plain.nodes.find((n) => n.id === e.from)?.name === "refund" && e.to === "main/end#1") && !one(`while (true) { await charge(1); }`).nodes.some((n) => n.kind === "end"), plain.nodes.map((n) => n.id)); }
+  { const bigSrc = `${PRELUDE}\nexport async function main(input: any) { ${Array.from({ length: 900 }, (_, k) => `if (input.a${k}) { await charge(${k}); } else { await refund(${k}); }`).join(" ")} }`;
+    const big = analyseSource(bigSrc);
+    check("a workflow whose Mermaid text is over what Mermaid draws gets a warning that says so", toMermaid(big.workflows[0]!).length > 45000 && big.diagnostics.some((d) => d.severity === "warning" && d.message.includes("maxTextSize")) && !analyseSource(`${PRELUDE}\nexport async function main() { await charge(1); }`).diagnostics.some((d) => d.message.includes("maxTextSize")), big.diagnostics); }
 }
 
 done();

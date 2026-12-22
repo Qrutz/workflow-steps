@@ -9,6 +9,7 @@ flowchart TD
   n8{"Version gate settle-before-mail"}
   n9{{"Wait 5 minutes"}}
   n10["Email tracking"]
+  n11(["End"])
   n1 --> n2
   n2 --> n3
   n3 -->|"patched"| n4
@@ -20,3 +21,4 @@ flowchart TD
   n8 -->|"patched"| n9
   n8 -->|"original"| n10
   n9 --> n10
+  n10 --> n11

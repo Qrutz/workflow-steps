@@ -1,5 +1,5 @@
 {
-  "irVersion": "1.1",
+  "irVersion": "1.2",
   "generator": {
     "name": "workflow-steps",
     "version": "0.1.0"
@@ -363,6 +363,19 @@
               "via": []
             }
           ]
+        },
+        {
+          "id": "moneyTransfer/compensation#1/end#1",
+          "kind": "end",
+          "subtype": "fail",
+          "label": "Fail",
+          "labelSource": "derived",
+          "region": "moneyTransfer/compensation#1",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 53,
+            "endLine": 53
+          }
         }
       ],
       "regions": [
@@ -451,7 +464,8 @@
           "detail": "the catch block",
           "children": [
             "moneyTransfer/activity:refund#1",
-            "moneyTransfer/activity:notifySupport#2"
+            "moneyTransfer/activity:notifySupport#2",
+            "moneyTransfer/compensation#1/end#1"
           ],
           "of": "moneyTransfer/try#1",
           "loc": {
@@ -556,6 +570,12 @@
           "id": "moneyTransfer/activity:refund#1->moneyTransfer/activity:notifySupport#2",
           "from": "moneyTransfer/activity:refund#1",
           "to": "moneyTransfer/activity:notifySupport#2",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/activity:notifySupport#2->moneyTransfer/compensation#1/end#1",
+          "from": "moneyTransfer/activity:notifySupport#2",
+          "to": "moneyTransfer/compensation#1/end#1",
           "kind": "flow"
         }
       ],

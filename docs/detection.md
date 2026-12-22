@@ -32,4 +32,5 @@ Two listed workflows with one name: the second is `name~2`, with a warning. A fi
 
 - It does not read CommonJS `module.exports`.
 - It does not list a workflow in a file with no Temporal import whose only call goes into a package. Name it with `--workflow` and it is drawn with an `unknown` node.
-- A client function in a workflow file that passes an exported function to `.start`, `.execute` or `.signalWithStart` is not treated as calling it.
+- A client function that passes an exported function to `.start`, `.execute` or `.signalWithStart` is not treated as calling it. This holds only when the receiver comes from `@temporalio/client` or `@temporalio/testing`, or the file imports one of them. On any other receiver (`pool.execute(job)`), the function's steps are drawn in a callback frame.
+- A subpath `/client`, `/worker`, `/activity`, `/activities` or `/testing` of any `@temporalio/*` package is host code, like `@temporalio/client`. A file that imports only such modules is not workflow code, and `setTimeout` in it is not a timer.
