@@ -1,11 +1,13 @@
 // The command line, run as a child process. Offline.
 
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { analyseSource, toJSON, parseDuration } from "../src/index.js";
+import { analyseSource, GENERATOR, toJSON, parseDuration } from "../src/index.js";
+import { analyseFiles, checkOutputs, findEntries, isGenerated, outputFiles, temporalModules, toHtml, writeOutputs } from "../src/node.js";
 import type { StepsIR } from "../src/index.js";
 import { check, done, section } from "./harness.js";
 
@@ -21,33 +23,185 @@ const ir = (body: string): StepsIR => analyseSource(`${PRELUDE}\nexport async fu
 // ─── CLI ─────────────────────────────────────────────────────────────────────────
 
 section("cli");
+const cli = (args: string[], cwd = pkg) => spawnSync(process.execPath, [...process.execArgv, join(pkg, "src/cli.ts"), ...args], { cwd, encoding: "utf8" });
 {
-  const cli = (args: string[]) => spawnSync(process.execPath, [...process.execArgv, join(pkg, "src/cli.ts"), ...args], { cwd: pkg, encoding: "utf8" });
-  const json = cli(["test/fixtures/temporal/versioned.ts"]);
+  const json = cli(["test/fixtures/temporal/versioned.ts", "--json"]);
   const parsed = json.status === 0 ? (JSON.parse(json.stdout) as StepsIR) : null;
-  check("a file prints the IR as JSON", parsed?.workflows[0]?.name === "fulfilOrder" && parsed.workflows[0].nodes[0]?.loc.file === "test/fixtures/temporal/versioned.ts", json.stderr || json.stdout.slice(0, 300));
+  check("--json prints the IR", parsed?.workflows[0]?.name === "fulfilOrder" && parsed.workflows[0].nodes[0]?.loc.file === "test/fixtures/temporal/versioned.ts", json.stderr || json.stdout.slice(0, 300));
+  check("--format json prints the same bytes as --json", cli(["test/fixtures/temporal/versioned.ts", "--format", "json"]).stdout === json.stdout);
+  const plain = cli(["test/fixtures/temporal/versioned.ts"]);
+  check("the default format is mermaid", plain.status === 0 && /^%% workflow: fulfilOrder\nflowchart TD\n/.test(plain.stdout), plain.stdout.slice(0, 200));
   const mmd = cli(["test/fixtures/temporal", "--format", "mermaid", "--workflow", "cart"]);
   check("--format mermaid --workflow prints one diagram", mmd.status === 0 && /^%% workflow: cart\nflowchart TD\n/.test(mmd.stdout) && (mmd.stdout.match(/flowchart/g) ?? []).length === 1, mmd.stderr);
   const md = cli(["test/fixtures/temporal/versioned.ts", "--format=markdown", "--direction", "LR"]);
   check("--format markdown wraps it in a fenced block", md.status === 0 && /```mermaid\nflowchart LR\n/.test(md.stdout), md.stdout.slice(0, 200));
-  const out = mkdtempSync(join(tmpdir(), "workflow-steps-"));
-  const written = cli(["test/fixtures/temporal", "--out", out, "--format", "mermaid"]);
-  check("--out writes one file per workflow", written.status === 0 && readdirSync(out).filter((f) => f.endsWith(".mmd")).length === 9, written.stderr);
-  const cfg = cli(["test/fixtures/temporal/acme-order.ts", "--config", "test/fixtures/temporal/acme.config.json", "--format", "mermaid"]);
+  const cfg = cli(["test/fixtures/temporal/acme-order.ts", "--config", "test/fixtures/temporal/acme.config.json"]);
   check("--config loads adapter rules", cfg.status === 0 && /Reserve the stock/.test(cfg.stdout), cfg.stderr);
-  const bad = cli(["test/fixtures/temporal/polling.ts", "--check"]);
-  check("--check exits 1 when a workflow has unknown nodes, and names them", bad.status === 1 && /FAIL exportDataset: .* 2 unknown/.test(bad.stderr) && /polling\.ts:\d+ +Activity chosen at run time/.test(bad.stderr), bad.stderr);
-  const good = cli(["test/fixtures/temporal/versioned.ts", "--check"]);
-  check("--check exits 0 when every workflow is clean", good.status === 0 && /ok {3}fulfilOrder/.test(good.stderr), good.stderr);
-  check("--max-unknown raises the bar; --max-unlabeled lowers it", cli(["test/fixtures/temporal/polling.ts", "--check", "--max-unknown", "2"]).status === 0 && cli(["test/fixtures/temporal/versioned.ts", "--check", "--max-unlabeled", "0"]).status === 1);
+  const htmlOut = cli(["test/fixtures/temporal", "--format", "html"]);
+  check("--format html prints one page with every workflow", htmlOut.status === 0 && htmlOut.stdout.startsWith("<!doctype html>") && (htmlOut.stdout.match(/<section class="workflow"/g) ?? []).length === 9, htmlOut.stderr);
+}
+
+section("cli: --out and --check");
+{
+  const out = mkdtempSync(join(tmpdir(), "workflow-steps-"));
+  const dir = join(out, "diagrams");
+  const written = cli(["test/fixtures/temporal", "--out", dir]);
+  const mmdFiles = readdirSync(dir).filter((f) => f.endsWith(".mmd"));
+  check("--out writes one marked .mmd file per workflow", written.status === 0 && mmdFiles.length === 9 && mmdFiles.every((f) => readFileSync(join(dir, f), "utf8").startsWith("%% Generated by workflow-steps.")), written.stderr);
+  const again = cli(["test/fixtures/temporal", "--out", dir]);
+  check("a second --out run writes nothing", again.status === 0 && /9 files unchanged/.test(again.stderr) && !/written/.test(again.stderr), again.stderr);
+  const fresh = cli(["test/fixtures/temporal", "--out", dir, "--check"]);
+  check("--check passes on a fresh directory", fresh.status === 0 && fresh.stdout === "" && /9 files in .* are up to date/.test(fresh.stderr), fresh.stderr);
+
+  writeFileSync(join(dir, "notes.md"), "# Notes\n");
+  writeFileSync(join(dir, "hand-drawn.mmd"), "flowchart TD\n  a --> b\n");
+  check("--check ignores files the tool did not write", cli(["test/fixtures/temporal", "--out", dir, "--check"]).status === 0);
+
+  writeFileSync(join(dir, "cart.mmd"), `${readFileSync(join(dir, "cart.mmd"), "utf8")}  extra --> line\n`);
+  rmSync(join(dir, "subscription.mmd"));
+  writeFileSync(join(dir, "retired.mmd"), readFileSync(join(dir, "fulfilOrder.mmd"), "utf8"));
+  const stale = cli(["test/fixtures/temporal", "--out", dir, "--check"]);
+  check("--check fails on a changed, a missing and a leftover file, and names each", stale.status === 1
+    && /stale +.*cart\.mmd: changed/.test(stale.stderr) && /stale +.*subscription\.mmd: missing/.test(stale.stderr) && /stale +.*retired\.mmd: no workflow produces it/.test(stale.stderr)
+    && !/notes\.md|hand-drawn/.test(stale.stderr), stale.stderr);
+  check("--check says how to fix it", stale.stderr.includes(`To update, run: npx workflow-steps test/fixtures/temporal --out ${dir.replace(/\\/g, "/")}`), stale.stderr);
+  check("--check writes nothing", !readdirSync(dir).includes("subscription.mmd") && readdirSync(dir).includes("retired.mmd"));
+  const report = cli(["test/fixtures/temporal", "--out", dir, "--check", "--format", "mermaid", "--json"]);
+  const r = report.stdout ? JSON.parse(report.stdout) : null;
+  check("--check --json reports each file", report.status === 1 && r.ok === false && r.workflows.length === 9 && typeof r.fix === "string"
+    && r.files.some((f: any) => f.path.endsWith("cart.mmd") && f.status === "changed") && r.files.some((f: any) => f.path.endsWith("subscription.mmd") && f.status === "missing")
+    && r.files.some((f: any) => f.path.endsWith("retired.mmd") && f.status === "leftover") && r.files.filter((f: any) => f.status === "unchanged").length === 7, report.stdout || report.stderr);
+  const limited = cli(["test/fixtures/temporal", "--out", dir, "--check", "--workflow", "moneyTransfer"]);
+  check("with --workflow, other workflows' files are not leftovers", limited.status === 0, limited.stderr);
+  const fixed = cli(["test/fixtures/temporal", "--out", dir]);
+  check("rerunning without --check fixes it and keeps the user's files", fixed.status === 0 && /removed .*retired\.mmd/.test(fixed.stderr)
+    && cli(["test/fixtures/temporal", "--out", dir, "--check"]).status === 0 && readdirSync(dir).includes("notes.md") && readdirSync(dir).includes("hand-drawn.mmd"), fixed.stderr);
+  const outJson = cli(["test/fixtures/temporal/versioned.ts", "--out", join(out, "json"), "--json"]);
+  const oj = outJson.stdout ? JSON.parse(outJson.stdout) : null;
+  check("--out --json writes .json files and reports them", outJson.status === 0 && oj.ok === true && oj.files.length === 1 && oj.files[0].status === "written" && oj.files[0].path.endsWith("json/fulfilOrder.json")
+    && (JSON.parse(readFileSync(join(out, "json", "fulfilOrder.json"), "utf8")) as StepsIR).workflows.length === 1, outJson.stdout || outJson.stderr);
+  const page = cli(["test/fixtures/temporal", "--out", join(out, "html"), "--format", "html"]);
+  check("--out with html writes one index.html", page.status === 0 && readdirSync(join(out, "html")).join() === "index.html", page.stderr);
+  const empty = mkdtempSync(join(tmpdir(), "workflow-steps-empty-"));
+  check("--check fails when there are no workflows", cli([empty, "--out", join(out, "none"), "--check"]).status === 1);
+}
+
+section("cli: --strict");
+{
+  const bad = cli(["test/fixtures/temporal/polling.ts", "--strict"]);
+  check("--strict exits 1 when a workflow has unknown nodes, and names them", bad.status === 1 && /FAIL exportDataset: .* 2 unknown/.test(bad.stderr) && /polling\.ts:\d+ +Activity chosen at run time/.test(bad.stderr), bad.stderr);
+  const good = cli(["test/fixtures/temporal/versioned.ts", "--strict"]);
+  check("--strict exits 0 when every workflow is clean", good.status === 0 && /ok {3}fulfilOrder/.test(good.stderr), good.stderr);
+  check("--max-unknown raises the bar; --max-unlabeled lowers it; each implies --strict", cli(["test/fixtures/temporal/polling.ts", "--max-unknown", "2"]).status === 0 && cli(["test/fixtures/temporal/versioned.ts", "--max-unlabeled", "0"]).status === 1);
+  const sj = cli(["test/fixtures/temporal/polling.ts", "--strict", "--json"]);
+  const s = sj.stdout ? JSON.parse(sj.stdout) : null;
+  check("--strict --json reports the findings", sj.status === 1 && s.ok === false && s.workflows[0] === "exportDataset" && s.strict.workflows[0].unknown.length === 2 && s.strict.workflows[0].unknown[0].loc.file === "test/fixtures/temporal/polling.ts", sj.stdout || sj.stderr);
+  const out = mkdtempSync(join(tmpdir(), "workflow-steps-"));
+  cli(["test/fixtures/temporal/polling.ts", "--out", out]);
+  const both = cli(["test/fixtures/temporal/polling.ts", "--out", out, "--check", "--strict"]);
+  check("--strict and --check combine", both.status === 1 && /up to date/.test(both.stderr) && /FAIL exportDataset/.test(both.stderr), both.stderr);
+  const empty = mkdtempSync(join(tmpdir(), "workflow-steps-empty-"));
+  check("--strict fails when there are no workflows", cli([empty, "--strict"]).status === 1);
+}
+
+section("cli: errors and help");
+{
+  const typo = cli(["test/fixtures/temporal", "--fromat", "json"]);
+  check("an unknown flag is exit 2 with a suggestion", typo.status === 2 && typo.stderr === "workflow-steps: unknown option --fromat (did you mean --format?)\n" && typo.stdout === "", typo.stderr);
+  check("an unknown short flag is exit 2", cli(["test/fixtures/temporal", "-x"]).status === 2);
+  check("a flag far from every known one gets no suggestion", /unknown option --banana\n$/.test(cli(["x.ts", "--banana"]).stderr));
+  const typoJson = cli(["test/fixtures/temporal", "--chek", "--json"]);
+  check("with --json, a failure is also JSON on stdout", typoJson.status === 2 && JSON.stringify(JSON.parse(typoJson.stdout)) === JSON.stringify({ ok: false, error: "unknown option --chek (did you mean --check?)" }), typoJson.stdout);
+  const noOut = cli(["test/fixtures/temporal", "--check"]);
+  check("--check without --out is exit 2 and says what to do", noOut.status === 2 && /needs --out <dir>/.test(noOut.stderr) && /--strict/.test(noOut.stderr), noOut.stderr);
+  check("--json with another --format and nothing to report is exit 2", cli(["test/fixtures/temporal", "--json", "--format", "mermaid"]).status === 2);
+  check("a flag that takes no value refuses one", cli(["test/fixtures/temporal", "--strict=yes"]).status === 2);
+  check("--format html, json, markdown and mermaid are the formats", /\(mermaid, json, markdown, html\)/.test(cli(["test/fixtures/temporal", "--format", "svg"]).stderr));
+  check("a missing path is exit 2 with a sentence", cli(["nope.ts"]).status === 2 && /no such file/.test(cli(["nope.ts"]).stderr));
+  check("--help prints usage", /Usage/.test(cli(["--help"]).stdout) && cli(["--help"]).status === 0);
+  const diffHelp = cli(["diff", "--help"]);
+  check("--help after a command prints that command's usage", diffHelp.status === 0 && /workflow-steps diff/.test(diffHelp.stdout) && !/--format <mermaid/.test(diffHelp.stdout), diffHelp.stdout);
+  check("--version prints the version", cli(["--version"]).stdout === `${GENERATOR.version}\n`);
+  const empty = mkdtempSync(join(tmpdir(), "workflow-steps-empty-"));
+  writeFileSync(join(empty, "server.ts"), `export async function handler(req: any) { if (!req) return; }\n`);
+  const none = cli([empty]);
+  check("a directory without workflows exits 0 and explains what a workflow is", none.status === 0 && none.stdout === "" && /no workflows found in 1 TypeScript file/.test(none.stderr) && /proxyActivities/.test(none.stderr) && /src\/workflows/.test(none.stderr), none.stderr);
+}
+
+section("cli: diff");
+{
+  const out = mkdtempSync(join(tmpdir(), "workflow-steps-"));
   const a = join(out, "a.json"); const b = join(out, "b.json");
   writeFileSync(a, toJSON(ir(`await charge(1); await ship(1);`)));
   writeFileSync(b, toJSON(ir(`await charge(1); if (input.gift) { await acts.wrap(1); } await ship(1);`)));
   const diff = cli(["diff", a, b, "--exit-code"]);
   check("diff lists added steps and can fail the build", diff.status === 1 && /\+ Wrap +\[activity\] main\/activity:wrap#1/.test(diff.stdout) && /\+ Gift set\? +\[decision\]/.test(diff.stdout), diff.stdout);
   check("diff of a file with itself says so", /No step changes/.test(cli(["diff", a, a]).stdout));
-  check("a missing path is exit 2 with a sentence", cli(["nope.ts"]).status === 2 && /no such file/.test(cli(["nope.ts"]).stderr));
-  check("--help prints usage", /Usage/.test(cli(["--help"]).stdout));
+}
+
+section("html");
+{
+  const evil = analyseSource(`import { proxyActivities } from "@temporalio/workflow";
+const { charge } = proxyActivities<any>({ startToCloseTimeout: "1 minute" });
+/** Ships </code></pre><script>alert(1)</script> & "quotes" */
+export async function evilFlow() {
+  // <img src=x onerror=alert(2)> charge it
+  await charge(1);
+}`, {});
+  const page = toHtml(evil);
+  check("html escapes names, titles and labels from the source", !page.includes("<script>alert") && !page.includes("<img") && page.includes("&lt;/code&gt;&lt;/pre&gt;&lt;script&gt;alert(1)") && (page.match(/<script/g) ?? []).length === 2);
+  const inline = /<script>([^]*?)<\/script>/.exec(page)?.[1] ?? "";
+  const csp = /Content-Security-Policy" content="([^"]+)"/.exec(page)?.[1] ?? "";
+  check("the page's CSP allows only Mermaid and its own inline script", csp.includes(`'sha256-${createHash("sha256").update(inline).digest("base64")}'`) && csp.startsWith("default-src 'none'") && !csp.includes("unsafe-eval"), csp);
+  check("Mermaid comes from a pinned CDN URL with an integrity hash", /<script src="https:\/\/cdn\.jsdelivr\.net\/npm\/mermaid@\d+\.\d+\.\d+\/dist\/mermaid\.min\.js" integrity="sha384-[^"]+" crossorigin="anonymous"><\/script>/.test(page));
+}
+
+section("outputs and staleness, as a library");
+{
+  const one = ir(`await charge(1);`);
+  const two = ir(`await charge(1); await ship(1);`);
+  const dir = mkdtempSync(join(tmpdir(), "workflow-steps-"));
+  const files = outputFiles(one, { format: "markdown" });
+  check("outputFiles names a file per workflow", files.length === 1 && files[0]!.name === "main.md" && isGenerated("main.md", files[0]!.text, "markdown"));
+  check("a missing directory is all missing", checkOutputs(join(dir, "nope"), files, "markdown").every((f) => f.status === "missing"));
+  check("writeOutputs writes, then leaves equal files alone", writeOutputs(dir, files, "markdown")[0]!.status === "written" && writeOutputs(dir, files, "markdown")[0]!.status === "unchanged");
+  check("checkOutputs sees a change", checkOutputs(dir, outputFiles(two, { format: "markdown" }), "markdown")[0]!.status === "changed");
+  writeFileSync(join(dir, "main.md"), files[0]!.text.replace(/\n/g, "\r\n"));
+  check("line endings do not make a file stale", checkOutputs(dir, files, "markdown")[0]!.status === "unchanged");
+  check("only files with the tool's marker are its own", !isGenerated("README.md", "# Readme\n", "markdown") && !isGenerated("main.mmd", files[0]!.text, "markdown")
+    && isGenerated("x.json", toJSON(one), "json") && !isGenerated("package.json", `{ "name": "x" }`, "json"));
+  check("prune: false ignores leftovers", checkOutputs(dir, [], "markdown", false).length === 0 && checkOutputs(dir, [], "markdown")[0]?.status === "leftover");
+}
+
+section("finding files");
+{
+  const root = mkdtempSync(join(tmpdir(), "workflow-steps-repo-"));
+  const put = (p: string, text: string) => { mkdirSync(dirname(join(root, p)), { recursive: true }); writeFileSync(join(root, p), text); };
+  put("src/workflows/order.ts", `import { proxyActivities } from "@temporalio/workflow";\nimport { shipAll } from "../shared/ship";\nconst { charge } = proxyActivities<any>({});\nexport async function order() { await charge(1); await shipAll(); }\n`);
+  put("src/shared/ship.ts", `import { proxyActivities } from "@temporalio/workflow";\nconst { ship } = proxyActivities<any>({});\nexport async function shipAll() { await ship(1); }\n`);
+  put("src/workflows/via-helper.ts", `import { shipAll } from "../shared/ship.js";\nexport async function viaHelper() { await shipAll(); }\n`);
+  put("src/api/server.ts", `export async function handler(req: any) { if (!req.ok) return; }\n`);
+  put("src/workflows/order.test.ts", `import { order } from "./order";\nexport async function testOrder() {}\n`);
+  put("test/helpers.ts", `import { sleep } from "@temporalio/workflow";\nexport async function slow() { await sleep(1); }\n`);
+  put("node_modules/x/index.ts", `import { sleep } from "@temporalio/workflow";\nexport async function dep() { await sleep(1); }\n`);
+  put("dist/order.d.ts", `export declare function order(): Promise<void>;\n`);
+  const found = findEntries([root]).map((f) => f.slice(root.length + 1));
+  check("a walk skips dependencies, build output, tests and declarations", found.join() === "src/api/server.ts,src/shared/ship.ts,src/workflows/order.ts,src/workflows/via-helper.ts", found);
+  const names = analyseFiles({ paths: [root], cwd: root }).workflows.map((w) => w.name);
+  check("a repo root finds workflows, through helpers, and skips files that never reach Temporal", names.join() === "order,viaHelper", names);
+  put("src/workflows/acme.ts", `import { actions } from "@acme/workflow";\nexport async function acme() { await actions.reserve(1); }\n`);
+  const acmeRules = { rules: [{ match: { import: "@acme/workflow", name: "actions.*" }, kind: "activity" as const }] };
+  check("a config's modules count as Temporal code", analyseFiles({ paths: ["src"], cwd: root, config: acmeRules }).workflows.some((w) => w.name === "acme")
+    && !analyseFiles({ paths: ["src"], cwd: root }).workflows.some((w) => w.name === "acme"));
+  check("a rule that matches any module turns the filter off", temporalModules({ rules: [{ match: { callee: "humanApproval" }, kind: "wait" }] }) === undefined && temporalModules(acmeRules)?.includes("@acme/workflow") === true);
+  check("a file given by name is always analysed; in a walk, one that never reaches Temporal is not", analyseFiles({ paths: ["src/api/server.ts"], cwd: root, workflows: ["handler"] }).workflows.length === 1
+    && analyseFiles({ paths: ["src"], cwd: root, workflows: ["handler"] }).workflows.length === 0);
+}
+
+section("package");
+{
+  const pj = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8"));
+  check("GENERATOR.version matches package.json", GENERATOR.version === pj.version, { generator: GENERATOR.version, package: pj.version });
   check("the CLI source has a shebang for the bin entry", readFileSync(join(pkg, "src/cli.ts"), "utf8").startsWith("#!/usr/bin/env node"));
   check("parseDuration reads what Temporal's Duration accepts", parseDuration("2 days") === 172_800_000 && parseDuration("1.5h") === 5_400_000 && parseDuration("30s") === 30_000 && parseDuration("soon") === null);
 }

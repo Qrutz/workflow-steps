@@ -6,7 +6,7 @@
  */
 
 import { GENERATOR } from "./analyse.js";
-import { EXIT, processIo, UsageError } from "./cli/args.js";
+import { EXIT, processIo } from "./cli/args.js";
 import { ANALYSE_HELP, runAnalyse } from "./cli/analyse.js";
 import { DIFF_HELP, runDiff } from "./cli/diff.js";
 import { MCP_HELP, runMcp } from "./mcp.js";
@@ -18,22 +18,29 @@ Usage
 ${ANALYSE_HELP}
 ${DIFF_HELP}
 ${MCP_HELP}
-  -h, --help                        This text.
+  -h, --help                        This text. After a command: that command's usage.
   -v, --version                     The version.
 
 Exit codes: 0 ok, 1 a check failed, 2 bad usage or unreadable input.
 `;
 
+const usage = (text: string) => `Usage\n${text}\nExit codes: 0 ok, 1 a check failed, 2 bad usage or unreadable input.\n`;
+
 async function main(argv: string[]): Promise<number> {
   const io = processIo();
-  if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) { io.out(HELP); return EXIT.ok; }
+  const help = argv.includes("--help") || argv.includes("-h");
+  if (argv[0] === "diff") return help ? (io.out(usage(DIFF_HELP)), EXIT.ok) : runDiff(argv.slice(1), io);
+  if (argv[0] === "mcp") return help ? (io.out(usage(MCP_HELP)), EXIT.ok) : runMcp(argv.slice(1), io);
+  if (argv.length === 0 || help) { io.out(HELP); return EXIT.ok; }
   if (argv.includes("--version") || argv.includes("-v")) { io.out(`${GENERATOR.version}\n`); return EXIT.ok; }
-  if (argv[0] === "diff") return runDiff(argv.slice(1), io);
-  if (argv[0] === "mcp") return runMcp(argv.slice(1), io);
   return runAnalyse(argv, io);
 }
 
-main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err: unknown) => {
-  process.stderr.write(`workflow-steps: ${err instanceof Error ? err.message : String(err)}\n`);
-  process.exitCode = err instanceof UsageError ? EXIT.usage : EXIT.usage;
+// Every failure is one sentence on stderr, and exit 2. With --json, stdout says so too.
+const argv = process.argv.slice(2);
+main(argv).then((code) => { process.exitCode = code; }, (err: unknown) => {
+  const message = err instanceof Error ? err.message : String(err);
+  process.stderr.write(`workflow-steps: ${message}\n`);
+  if (argv.includes("--json")) process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+  process.exitCode = EXIT.usage;
 });
