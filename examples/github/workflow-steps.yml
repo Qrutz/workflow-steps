@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: OWNER/workflow-steps@v0
+      - uses: Qrutz/workflow-steps@v0
         with:
           mode: both # on a push the diff is skipped and only the check runs
           paths: src/workflows

@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://workflow-steps.dev/schema/ir-1.0.json",
+  "$id": "https://raw.githubusercontent.com/Qrutz/workflow-steps/main/schema/ir.schema.json",
   "title": "workflow-steps IR",
   "description": "The step graph of one or more Temporal TypeScript workflows. See docs/ir.md.",
   "type": "object",

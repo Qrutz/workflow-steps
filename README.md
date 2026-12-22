@@ -150,7 +150,7 @@ Add `--strict` to also fail when a workflow has steps the analyser could not res
 Pin the version, in CI and in your `devDependencies`, so the files you write locally and the files CI expects are the same bytes. Or use the GitHub Action:
 
 ```yaml
-- uses: OWNER/workflow-steps@v0
+- uses: Qrutz/workflow-steps@v0
   with:
     mode: check
     paths: src/workflows
@@ -195,7 +195,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: OWNER/workflow-steps@v0
+      - uses: Qrutz/workflow-steps@v0
         with:
           paths: src/workflows
 ```

@@ -7,7 +7,7 @@ Two uses, both for GitHub Actions, both through the action in this repository (`
 
 Copy-paste workflows are in [`examples/github/`](../examples/github).
 
-`OWNER/workflow-steps` on this page is a placeholder. The repository is not published yet, so `uses: OWNER/workflow-steps@v0` does not resolve to anything today. Once it is published, replace `OWNER` with the account it is published under. Until then use the plain commands, which need only the npm package.
+The action is used as `Qrutz/workflow-steps@v0`. It builds the CLI from its own checkout, so it does not need the npm package.
 
 ## The shortest way: one step, no action
 
@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: OWNER/workflow-steps@v0
+      - uses: Qrutz/workflow-steps@v0
         with:
           paths: src/workflows
 ```
@@ -89,7 +89,7 @@ Dependabot pull requests also get a read-only token. The comment fails, a warnin
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: OWNER/workflow-steps@v0
+- uses: Qrutz/workflow-steps@v0
   with:
     mode: check
     paths: src/workflows
@@ -114,7 +114,7 @@ This runs `workflow-steps <paths> --out <out> --check`, the same command as the 
 
 ## Where the CLI comes from
 
-By default the action builds the CLI from its own checkout. `uses: OWNER/workflow-steps@v0` makes GitHub download this repository at that tag; the action runs `npm ci --ignore-scripts` and `npm run build` there, once per job, and then runs `node dist/cli.js`. The code that runs is the code at the tag you pinned, and it does not depend on an npm release existing or matching.
+By default the action builds the CLI from its own checkout. `uses: Qrutz/workflow-steps@v0` makes GitHub download this repository at that tag; the action runs `npm ci --ignore-scripts` and `npm run build` there, once per job, and then runs `node dist/cli.js`. The code that runs is the code at the tag you pinned, and it does not depend on an npm release existing or matching.
 
 With `version: 0.1.0` the action runs `npx --yes workflow-steps@0.1.0` instead and builds nothing. This is quicker, and it is what the plain-command example uses. It needs that version to be on npm.
 

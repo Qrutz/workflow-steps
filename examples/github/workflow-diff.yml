@@ -18,6 +18,6 @@ jobs:
       # The default checkout is the pull request merged into its base, which is what to
       # compare. The action fetches the base commit itself.
       - uses: actions/checkout@v4
-      - uses: OWNER/workflow-steps@v0
+      - uses: Qrutz/workflow-steps@v0
         with:
           paths: src/workflows

@@ -458,7 +458,7 @@ section("action.yml: the shell, run here against a fake gh");
   const [setup, diffStep, checkStep] = scripts;
   check("three steps: set up, diff, check", scripts.length === 3 && /npm ci/.test(setup ?? "") && /gh api/.test(diffStep ?? "") && /--check/.test(checkStep ?? ""), scripts.length);
   check("no expression is pasted into a script: inputs and event data arrive through env", scripts.every((s) => !s.includes("${{")) && (yml.match(/\$\{\{/g) ?? []).length === (yml.match(/^ {8}\w+: \$\{\{ [\w.]+ \}\}$/gm) ?? []).length, yml.match(/.*\$\{\{.*/g));
-  check("the example workflows use the placeholder slug and ask for the permission", ["workflow-diff.yml", "workflow-steps.yml"].every((f) => { const t = readFileSync(join(pkg, "examples/github", f), "utf8"); return /uses: OWNER\/workflow-steps@v0/.test(t) && /pull-requests: write/.test(t); }));
+  check("the example workflows use the placeholder slug and ask for the permission", ["workflow-diff.yml", "workflow-steps.yml"].every((f) => { const t = readFileSync(join(pkg, "examples/github", f), "utf8"); return /uses: Qrutz\/workflow-steps@v0/.test(t) && /pull-requests: write/.test(t); }));
 
   // A runner, as far as these scripts can tell: RUNNER_TEMP, a summary file, and gh on the PATH.
   const runner = join(tmp, "runner");

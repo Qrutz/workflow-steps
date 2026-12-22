@@ -1,17 +1,17 @@
 {
   "name": "workflow-steps",
   "version": "0.1.0",
-  "mcpName": "io.github.OWNER/workflow-steps",
+  "mcpName": "io.github.Qrutz/workflow-steps",
   "description": "Draws each Temporal workflow as a step diagram by static analysis of its TypeScript code: Mermaid or JSON out, a check for stale diagrams in CI, and a diff between commits.",
   "license": "Apache-2.0",
   "author": "Rhetra",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/OWNER/workflow-steps.git"
+    "url": "git+https://github.com/Qrutz/workflow-steps.git"
   },
-  "homepage": "https://github.com/OWNER/workflow-steps#readme",
+  "homepage": "https://github.com/Qrutz/workflow-steps#readme",
   "bugs": {
-    "url": "https://github.com/OWNER/workflow-steps/issues"
+    "url": "https://github.com/Qrutz/workflow-steps/issues"
   },
   "keywords": [
     "temporal",

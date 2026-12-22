@@ -25,10 +25,10 @@
 // resolves them. npmjs.com rewrites relative image paths to
 // https://raw.githubusercontent.com/<owner>/<repo>/HEAD/<path> when package.json has a
 // GitHub "repository", for Markdown images and for <img src>. So the pictures show on
-// npm only after (a) OWNER in package.json "repository" is replaced with the real owner
+// npm only after (a) Qrutz in package.json "repository" is replaced with the real owner
 // and (b) the repository is public with these files on its default branch. Publish to
 // npm after pushing, not before. If the pictures must be pinned to a release, replace
-// the two paths with https://raw.githubusercontent.com/OWNER/workflow-steps/v0.1.0/docs/assets/...
+// the two paths with https://raw.githubusercontent.com/Qrutz/workflow-steps/v0.1.0/docs/assets/...
 
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
