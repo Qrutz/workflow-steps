@@ -820,6 +820,14 @@ section("field: what real code does");
     check("a promise awaited straight away is a plain step", !j.regions.some((r) => r.subtype === "background"), toMermaid(j));
     check("an awaited step under a cast is a plain step", !one(`const r = (await charge(1)) as number; await ship(r);`).regions.some((r) => r.subtype === "background"), "");
     check("a promise awaited after other steps ran beside them", k.regions.some((r) => r.subtype === "background"), toMermaid(k)); }
+  i = fld("r2-samples-1-package-work-consumed.ts");
+  { const unk = (n: string) => wf(i, n).nodes.filter((x) => x.unknown?.code === "opaque-call").map((x) => x.label).join(",");
+    check("samples-1 for await over a package call is unknown, not dropped", unk("a") === "? Run async" || unk("a") === "Run async", unk("a"));
+    check("samples-1 for await over a stream property of a package value is unknown", unk("b").includes("Text stream"), unk("b"));
+    check("samples-1 a package promise held in a variable and awaited later is unknown", unk("c") !== "" && unk("i") !== "", [unk("c"), unk("i")]);
+    check("samples-1 package calls in Promise.all are unknown, one per call", unk("d").split(",").length === 2, unk("d"));
+    check("samples-1 package calls returned from a joined map callback are unknown", unk("e") !== "" && unk("g") !== "", [unk("e"), unk("g")]);
+    check("samples-1 .then on a package call adds no second unknown", unk("f").split(",").length === 1, unk("f")); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);

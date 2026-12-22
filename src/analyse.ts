@@ -203,6 +203,8 @@ interface Ctx {
   inSwitch?: boolean;
   /** A helper inlined with its parameters bound to this call's arguments: what its calls are depends on the call. */
   nocache?: boolean;
+  /** Inside a callback whose returned promises are joined (`Promise.all(xs.map(cb))`): a returned call is as good as awaited. */
+  promised?: boolean;
   /** The statement list being built, so a later join can lift steps started earlier out of it. */
   prior?: Item[];
   wf: WfState;
@@ -1600,6 +1602,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (awaited) how = true;
     e = unwrapExpr(e);
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return [];
+    // `yield* run()` hands the work to what the call returns.
+    if (ts.isYieldExpression(e) && e.asteriskToken && e.expression) return consumed(e.expression, anchor, ctx);
     if (awaited && ts.isIdentifier(e)) {
       const t = triggerWait(e, anchor, ctx); if (t) return [t];
       // `await work`: a promise started earlier is joined here.
@@ -1609,6 +1613,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (c && c.root.t === "instance" && c.segs.length === 0 && ctx.wf.honest) {
         return [unknownItem(`Wait for ${words(e.text)}`, `not followed: awaits an instance of ${c.root.decl.name?.text ?? "a class"}`, `the workflow awaits an instance of ${c.root.decl.name?.text ?? "a class"}; what that waits for is inside the class and is not followed`, e, anchor, ctx)];
       }
+      // `const run = sdk.start(); ..; await run`: a promise from a module the analyser does not read.
+      if (c && c.root.t === "ext" && c.segs.length > 0) return consumed(e, anchor, ctx);
     }
     // `await CancellationScope.current().cancelRequested`: parked until the run is cancelled.
     if (awaited && ts.isPropertyAccessExpression(e) && e.name.text === "cancelRequested" && isT(chainOf(e.expression, ctx.scope), "CancellationScope.current")) {
@@ -1655,6 +1661,21 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       }
     });
     return out;
+  }
+
+  /**
+   * A value whose work is waited for without `await call()`: the subject of `for await`, of
+   * `yield*`, or a promise held in a variable. A call is walked as awaited. A value that comes
+   * from a module the analyser does not read is unknown: its work may be steps.
+   */
+  function consumed(e: ts.Expression, anchor: ts.Node, ctx: Ctx): Item[] {
+    const got = walkExpr(e, anchor, ctx, true);
+    const x = unwrapExpr(e);
+    if (got.length > 0 || ts.isCallExpression(x) || !ctx.wf.honest) return got;
+    const c = ts.isIdentifier(x) || ts.isPropertyAccessExpression(x) ? chainOf(x, ctx.scope) : null;
+    if (!c || c.root.t !== "ext" || c.root.module === null || isTemporalModule(c.root.module)) return got;
+    const name = ts.isPropertyAccessExpression(x) ? x.name.text : ts.isIdentifier(x) ? x.text : "value";
+    return [unknownItem(cap(words(name)), `not followed: comes from "${c.root.module}"`, `the workflow waits on "${clip(text(x), 40)}", which comes from "${c.root.module}"; the analyser does not read that module, and the work may run steps. Name it or ignore it with an adapter rule (docs/adapters.md).`, x, anchor, ctx)];
   }
 
   /** Steps started without `await` and held in a variable, lifted out of where they were started. */
@@ -1733,7 +1754,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (ts.isIdentifier(callee)) { why = `"${callee.text}" is a function passed in or chosen at run time`; if (r.param && !ctx.inHelper) ctx.wf.higherOrder = true; }
       else if (ts.isElementAccessExpression(callee)) why = `the function is taken from "${clip(text(callee.expression), 30)}" at run time`;
       else if (mname && !BUILTIN_METHODS.has(mname) && r.param && chain.segs.length === 1 && ctx.inHelper && how === true) why = `"${clip(text(callee), 40)}" is a method of a value passed in`;
-    } else if (r.t === "ext" && r.module !== null && !isTemporalModule(r.module) && how === true && !hasCb) why = `it is imported from "${r.module}", which the analyser does not read`;
+    } else if (r.t === "ext" && r.module !== null && !isTemporalModule(r.module) && (how === true || (how === "ret" && !!ctx.promised)) && !hasCb && !(mname && /^(then|catch|finally)$/.test(mname))) why = `it is imported from "${r.module}", which the analyser does not read`;
     else if (r.t === "unresolved") why = `the import "${r.spec}" could not be resolved`;
     else if (r.t === "instance" || r.t === "class") why = hasCb || (mname && BUILTIN_METHODS.has(mname)) ? null : `"${clip(text(callee), 40)}" is a class member that could not be followed`;
     else if (r.t === "fn" && chain.segs.length > 0 && how === true && !(mname && BUILTIN_METHODS.has(mname))) why = `it is called on what "${r.ref.name}" returns, which could not be followed`;
@@ -1892,7 +1913,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       }
       if (ts.isCallExpression(arg) && ts.isPropertyAccessExpression(arg.expression) && arg.expression.name.text === "map" && arg.arguments[0]) {
         const fn = unwrapExpr(arg.arguments[0]);
-        const body = callbackSeq(arg.arguments[0], ctx) ?? { items: [], ends: false };
+        const body = callbackSeq(arg.arguments[0], { ...ctx, promised: true }) ?? { items: [], ends: false };
         if (body.items.length === 0) return [];
         const coll = nameOf(arg.expression.expression, ctx.scope);
         // A map whose whole body is one child-result wait is one node.
@@ -1962,7 +1983,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       });
       const via = [...ctx.via, { file: fileOf(call), pos: call.getStart(), end: call.getEnd(), fnPos: helper.fn.getStart() }];
       // A callback runs in the context it was written in: calling the wrapper again from inside it is not recursion.
-      const inner = bodySeq(helper, { ...ctx, inline: new Set([...(helper.outer ?? ctx.inline), helper.fn]), via, depth: helper.outer ? ctx.depth : ctx.depth + 1, inCatch: false }, true, { args: call.arguments, scope: ctx.scope, pend, inline: ctx.inline });
+      const inner = bodySeq(helper, { ...ctx, inline: new Set([...(helper.outer ?? ctx.inline), helper.fn]), via, depth: helper.outer ? ctx.depth : ctx.depth + 1, inCatch: false, promised: helper.outer ? ctx.promised : false }, true, { args: call.arguments, scope: ctx.scope, pend, inline: ctx.inline });
       // Several steps from one helper are one named group where it was called, so two
       // calls of it (reserve, restore) read as two things. The name is the helper's; a
       // comment at the call site replaces it (walkStmt). One step needs no frame.
@@ -2321,7 +2342,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const v = st.initializer.declarations[0]?.name;
         if (list.length > 0 && v && ts.isIdentifier(v)) inner.b.set(v.text, { k: "deferred", list });
       }
-      const pre = ts.isForOfStatement(st) || ts.isForInStatement(st) ? walkExpr(st.expression, st, ctx) : ts.isWhileStatement(st) || ts.isDoStatement(st) ? walkExpr(st.expression, st, ctx) : [];
+      // `for await (const x of run())` consumes what the call hands back, as `await run()` does.
+      const pre = ts.isForOfStatement(st) && st.awaitModifier ? consumed(st.expression, st, ctx) : ts.isForOfStatement(st) || ts.isForInStatement(st) ? walkExpr(st.expression, st, ctx) : ts.isWhileStatement(st) || ts.isDoStatement(st) ? walkExpr(st.expression, st, ctx) : [];
       const body = walkBlock(bodyStmts, { ...ctx, scope: inner, inSwitch: false });
       const endless = ts.isForStatement(st) ? !st.condition : !ts.isForOfStatement(st) && !ts.isForInStatement(st) && st.expression.kind === ts.SyntaxKind.TrueKeyword;
       if (!endless) trimSkips(body.items, true);
