@@ -989,6 +989,9 @@ async function lost(ctx: { deps: { acts: A } }) { await ctx.deps.acts.charge(3);
   check("every field diagram passes the Mermaid lint and the schema", all.workflows.every((w) => lintMermaid(toMermaid(w)).length === 0) && validate(JSON.parse(readFileSync(join(pkg, "schema/ir.schema.json"), "utf8")), JSON.parse(toJSON(all))).length === 0, all.workflows.filter((w) => lintMermaid(toMermaid(w)).length > 0).map((w) => lintMermaid(toMermaid(w))));
   check("the invariant holds for every inline workflow in this file", inlineOrphans.length === 0, inlineOrphans);
   check("no decision in this file has arms that all lead to the same place", inlineIdle.length === 0, inlineIdle);
+  { const two = analyseSource(`import { log } from "@temporalio/workflow";\nexport * from "./b";\nexport async function first(q: string) { return q; }`, { files: { "b.ts": `import { log } from "@temporalio/workflow";\nexport async function second(q: string) { return q; }` } });
+    const notes = two.diagnostics.filter((d) => d.message.includes("not listed"));
+    check("the pointer to the adapter docs is given once per run", notes.length === 2 && notes.filter((d) => d.message.includes("docs/adapters.md")).length === 1, two.diagnostics.map((d) => d.message)); }
   { const cap = one(`const t = Math.min(input.ms, 12 * 60 * 60_000); await sleep(t); await sleep(Math.min(5000, input.left));`);
     const ts2 = cap.nodes.filter((n) => n.kind === "timer");
     check("c-20 a sleep capped with Math.min is computed: no duration in the label, the cap on line two", ts2.length === 2 && ts2.every((n) => n.label === "Wait, time computed" && (n.detail ?? "").includes("at most") && n.durationMs === undefined), ts2.map((n) => [n.label, n.detail]));

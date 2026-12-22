@@ -3225,8 +3225,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (!(ts.getModifiers(f.ref.fn as ts.FunctionDeclaration) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) continue;
       quiet.set(f.file, [...(quiet.get(f.file) ?? []), f.name]);
     }
+    // The pointer to adapters is given once per run, on the first of these.
+    let hinted = false;
     for (const [file, names] of quiet) {
-      diagnostics.push({ severity: "info", file: file.rel, message: `${file.rel}: ${names.length === 1 ? `${names[0]} is` : `${names.length} exported async functions (${clip(names.join(", "), 120)}) are`} not listed: no activity, child workflow, timer, wait or message was found in ${names.length === 1 ? "it" : "them"}. If the work runs through a wrapper or an SDK plugin, describe it with an adapter rule (docs/adapters.md).` });
+      diagnostics.push({ severity: "info", file: file.rel, message: `${file.rel}: ${names.length === 1 ? `${names[0]} is` : `${names.length} exported async functions (${clip(names.join(", "), 120)}) are`} not listed: no activity, child workflow, timer, wait or message was found in ${names.length === 1 ? "it" : "them"}.${hinted ? "" : " If the work runs through a wrapper or an SDK plugin, describe it with an adapter rule (docs/adapters.md)."}` });
+      hinted = true;
     }
     if (listed.length === 0 && entryFiles.length > 0 && entryFiles.every((f) => !f.temporal) && candidates.length === 0) {
       diagnostics.push({ severity: "info", message: `no entry file imports ${TEMPORAL} or exports a function: nothing to read as a workflow. Pass the file the Worker's workflowsPath points at, or the directory that holds it.` });
