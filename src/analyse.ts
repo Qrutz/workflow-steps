@@ -475,8 +475,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       for (const d of st.declarationList.declarations) {
         if (ts.isIdentifier(d.name)) {
           // A `let` that is assigned again holds a run-time value: its initialiser says nothing.
-          if (!d.initializer || (!isConst && reassigned(d.name.text, st))) { scope.b.set(d.name.text, { k: "local" }); continue; }
-          const init = unwrapExpr(d.initializer);
+          // `let agent: Agent | null = null; .. agent = new Agent()`: declared empty and given its value once. It stands for that value.
+          const empty = !d.initializer || d.initializer.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(d.initializer) && d.initializer.text === "undefined");
+          const once = !isConst && empty ? soleAssignment(d.name.text, st) : null;
+          if (!once && (!d.initializer || (!isConst && reassigned(d.name.text, st)))) { scope.b.set(d.name.text, { k: "local" }); continue; }
+          const init = unwrapExpr(once ?? d.initializer!);
           if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) scope.b.set(d.name.text, { k: "fn", ref: { fn: init, scope, name: d.name.text } });
           else scope.b.set(d.name.text, { k: "const", expr: init, scope });
         } else if (ts.isObjectBindingPattern(d.name)) {
@@ -494,6 +497,23 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         }
       }
     }
+  }
+  /** The right side of the only assignment to this name in the function (or file) that declares it, when it is a plain `=`. */
+  function soleAssignment(name: string, decl: ts.Node): ts.Expression | null {
+    let c: ts.Node = decl.parent;
+    while (c.parent && !ts.isFunctionLike(c) && !ts.isSourceFile(c)) c = c.parent;
+    const found: ts.Expression[] = [];
+    let other = false;
+    const visit = (x: ts.Node) => {
+      if (ts.isBinaryExpression(x) && x.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && x.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isIdentifier(x.left) && x.left.text === name) {
+        if (x.operatorToken.kind === ts.SyntaxKind.EqualsToken) found.push(x.right); else other = true;
+      }
+      ts.forEachChild(x, visit);
+    };
+    visit(c);
+    const r = found.length === 1 && !other ? unwrapExpr(found[0]!) : null;
+    // A value that is awaited or built at run time by a function literal says nothing more than `local`.
+    return r && (ts.isNewExpression(r) || ts.isCallExpression(r) || ts.isObjectLiteralExpression(r) || ts.isIdentifier(r) || ts.isPropertyAccessExpression(r)) ? r : null;
   }
   /** Is this `let`/`var` assigned anywhere in the function (or file) that declares it? */
   const assignedIn = new WeakMap<ts.Node, Set<string>>();

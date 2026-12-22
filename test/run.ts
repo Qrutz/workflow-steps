@@ -828,6 +828,9 @@ section("field: what real code does");
     check("samples-1 package calls in Promise.all are unknown, one per call", unk("d").split(",").length === 2, unk("d"));
     check("samples-1 package calls returned from a joined map callback are unknown", unk("e") !== "" && unk("g") !== "", [unk("e"), unk("g")]);
     check("samples-1 .then on a package call adds no second unknown", unk("f").split(",").length === 1, unk("f")); }
+  { const src = (decl: string) => `import { Agent } from "some-agent-sdk";\nimport { sleep } from "@temporalio/workflow";\nexport async function main(p: string) { ${decl} await sleep(1000); if (p) { agent = new Agent({}); } await agent!.invoke(p); }`;
+    const lbl = (d: string) => analyseSource(src(d)).workflows[0]?.nodes.filter((n) => n.unknown).map((n) => n.label).join(",");
+    check("samples-4 a let declared empty and assigned once stands for that value", lbl("let agent: Agent | undefined;") === "Invoke" && lbl("let agent: Agent | null = null;") === "Invoke", [lbl("let agent: Agent | undefined;"), lbl("let agent: Agent | null = null;")]); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);
