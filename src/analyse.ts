@@ -256,7 +256,7 @@ function commonDir(paths: string[]): string {
 
 const TEMPORAL = "@temporalio/workflow";
 /** Temporal packages that run outside the workflow sandbox. A file that imports one of them and no workflow module is not workflow code. */
-export const HOST_MODULES = /^@temporalio\/(client|worker|activity|testing|nexus)(\/|$)/;
+export const HOST_MODULES = /^@temporalio\/(?:(?:client|worker|activity|testing|nexus)(?:\/|$)|[^/]+\/(?:client|worker|activity|activities|testing)(?:\/|$))/;
 /** Temporal packages that say nothing about which side a file is on. */
 export const NEUTRAL_MODULES = /^@temporalio\/(common|proto|envconfig|plugin|interceptors-opentelemetry)(\/|$)/;
 /** Methods of built-in values: a call of one on a value passed in is not a hidden step. */

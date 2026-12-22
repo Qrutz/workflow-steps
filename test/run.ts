@@ -837,6 +837,8 @@ section("field: what real code does");
     const h = one(`await once(input.items); await ship(1);`, `async function once(xs: string[]) { let n = 0; while (n < 3) { n++; try { await charge(n); await refund(n); return; } catch (e) { if (n === 3) throw e; } } }`);
     check("samples-7 a retry loop in a helper: its return leaves the helper and goes on", h.edges.some((e) => h.nodes.find((n) => n.id === e.from)?.name === "refund" && h.nodes.find((n) => n.id === e.to)?.name === "ship"), toMermaid(h));
     check("samples-7 no node is cut off by a loop that returns", orphans(w).length === 0 && orphans(h).length === 0, [orphans(w), orphans(h)]); }
+  { const act = (mod: string) => analyseSource(`import { Thing } from "${mod}";\nexport async function chargeCard(id: string) { const t = new Thing(); await new Promise((r) => setTimeout(r, 1000)); return id; }`).workflows.length;
+    check("samples-3 a /client, /worker or /activity subpath of a Temporal package is host code: no workflow, no timer from setTimeout", act("@temporalio/workflow-streams/client") === 0 && act("@temporalio/some-plugin/worker") === 0 && act("@temporalio/some-plugin/activities") === 0 && act("@temporalio/workflow-streams") === 1, [act("@temporalio/workflow-streams/client"), act("@temporalio/some-plugin/worker"), act("@temporalio/workflow-streams")]); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);
