@@ -105,6 +105,9 @@ function invalid(schema: Schema, args: Args): string | undefined {
       ? Array.isArray(v) && v.every((x) => typeof x === "string") && v.length >= (p.minItems ?? 0)
       : typeof v === p.type && (!p.enum || p.enum.includes(v as string));
     if (!ok) return `"${k}" must be ${p.type === "array" ? "a list of strings" : p.enum ? `one of ${p.enum.join(", ")}` : `a ${p.type}`}${p.minItems ? ", not empty" : ""}`;
+    // Values go into a CLI argv; one that starts with "-" would be read as a flag (--out, --config, a git option).
+    const flag = (Array.isArray(v) ? v : [v]).find((x) => typeof x === "string" && x.startsWith("-"));
+    if (flag !== undefined) return `"${k}" cannot start with "-" (got ${JSON.stringify(flag)}); write a path like that as ./${flag}`;
   }
   if (args.cwd !== undefined) {
     const cwd = args.cwd as string;

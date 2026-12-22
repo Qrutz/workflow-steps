@@ -1,7 +1,7 @@
 // The MCP server, run as a child process: once through the official SDK client, once
 // with JSON-RPC lines written by hand for the edge cases. Offline.
 
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
@@ -85,6 +85,22 @@ section("mcp: sdk client");
 
   const checkMissingOut = await client.callTool({ name: "check", arguments: { paths: ["test/fixtures/temporal"] } });
   check("check: out is required", checkMissingOut.isError === true && /"out" is required/.test(texts(checkMissingOut)[0] ?? ""));
+
+  // A value that starts with "-" would become a CLI flag. Each of these must be refused before anything runs.
+  const marker = join(tmp, "evil-ran");
+  writeFileSync(join(tmp, "evil.js"), `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "x"); export default {};`);
+  const evil = await client.callTool({ name: "analyse", arguments: { paths: ["--config", "evil.js", "."], cwd: tmp } });
+  check("a path that is a flag cannot load a .js config", evil.isError === true && /"paths" cannot start with "-"/.test(texts(evil)[0] ?? "") && !existsSync(marker), texts(evil));
+  const outDir = join(tmp, "written");
+  const write = await client.callTool({ name: "analyse", arguments: { paths: ["--out", outDir, "test/fixtures/temporal"] } });
+  check("a path that is a flag cannot make analyse write files", write.isError === true && !existsSync(outDir), texts(write));
+  const checkWrite = await client.callTool({ name: "check", arguments: { paths: ["test/fixtures/temporal"], out: "--out=" + outDir } });
+  check("out cannot be a flag either", checkWrite.isError === true && /"out" cannot start with "-"/.test(texts(checkWrite)[0] ?? "") && !existsSync(outDir), texts(checkWrite));
+  const before = readdirSync(tmp).sort().join(",");
+  const gitFlag = await client.callTool({ name: "diff", arguments: { base: `--output=${join(tmp, "git-out")}`, paths: ["."], cwd: pkg } });
+  check("a base ref that is a flag never reaches git", gitFlag.isError === true && /"base" cannot start with "-"/.test(texts(gitFlag)[0] ?? "") && readdirSync(tmp).sort().join(",") === before, texts(gitFlag));
+  const wf = await client.callTool({ name: "analyse", arguments: { paths: ["test/fixtures/temporal"], workflow: ["cart", "--project=x"] } });
+  check("every element of a list is checked", wf.isError === true && /"workflow" cannot start with "-"/.test(texts(wf)[0] ?? ""), texts(wf));
 
   let unknownTool: unknown;
   try { await client.callTool({ name: "draw", arguments: {} }); } catch (e) { unknownTool = e; }
