@@ -63,4 +63,11 @@ When no workflow is found, stdout is empty (or an IR with `"workflows": []`), st
 
 ## mcp
 
-<!-- mcp lane: fill in, or link to mcp.md -->
+```
+workflow-steps mcp
+```
+
+A Model Context Protocol server on stdio with three tools: `analyse`, `check` and `diff`. It takes no options.
+Stdout carries protocol messages only. The server exits 0 when stdin closes.
+Each tool runs the command above in-process and returns what it prints. A run that would exit 2 comes back as a tool result with `isError: true`.
+The tools never write files, and accept only `.json` adapter configs. Setup for each client and the tool arguments: [mcp.md](mcp.md).
