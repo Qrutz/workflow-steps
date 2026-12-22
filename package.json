@@ -1,6 +1,7 @@
 {
   "name": "workflow-steps",
   "version": "0.1.0",
+  "mcpName": "io.github.OWNER/workflow-steps",
   "description": "Static step diagrams for Temporal TypeScript workflows: source code in, a JSON step graph and Mermaid out. No execution, no mocks.",
   "license": "Apache-2.0",
   "author": "Rhetra",

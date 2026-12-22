@@ -335,7 +335,7 @@ In CI: [ci.md](ci.md).
 workflow-steps mcp
 ```
 
-A Model Context Protocol server on stdio with three tools: `analyse`, `check` and `diff`. It takes no options.
+A Model Context Protocol server on stdio with three tools: `analyse`, `check` and `diff`. It takes no options or arguments; any is exit 2.
 Stdout carries protocol messages only. The server exits 0 when stdin closes.
 Each tool runs the command above in-process and returns what it prints. A run that would exit 2 comes back as a tool result with `isError: true`.
-The tools never write files, and accept only `.json` adapter configs. Setup for each client and the tool arguments: [mcp.md](mcp.md).
+`check` returns the `--json` report. The tools never write or delete files, accept only `.json` adapter configs, and refuse argument values that start with `-`. Setup for each client and the tool arguments: [mcp.md](mcp.md).

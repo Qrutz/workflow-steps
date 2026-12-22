@@ -194,7 +194,7 @@ const after = ir(`let ok = false; setHandler(cancel, () => { ok = true; });\nawa
   check("a large picture is folded, a small one is not", /<details><summary>Diagram<\/summary>\n\n```mermaid/.test(formatDiff(d, { format: "markdown", diagrams: { main: m }, foldAt: 5 })) && !/<details>/.test(formatDiff(d, { format: "markdown", diagrams: { main: m }, foldAt: 500 })));
   check("Markdown for no change still has the marker, so an old comment can be updated", formatDiff(diffIR(before, before), "markdown") === `${DIFF_MARKER}\n### Workflow step changes\n\nNo step changes.\n`);
 
-  const inject = formatDiff(diffIR(ir(`await charge(1);`), ir(`// @octocat [click](http://x) <img src=x> \`code\` **bold**\nawait charge(1);\n// cc @team\nawait ship(1);`)), "markdown");
+  const inject = formatDiff(diffIR(ir(`await charge(1);`), ir(`// @step @octocat [click](http://x) <img src=x> \`code\` **bold**\nawait charge(1);\n// cc @team\nawait ship(1);`)), "markdown");
   const outside = inject.replace(/`[^`\n]*`/g, "");
   check("a label cannot mention anyone or inject markup: labels are code spans", !/@[A-Za-z]/.test(outside) && !/<img/.test(outside) && !/\]\(/.test(outside) && /`@octocat \[click\]\(http:\/\/x\) <img src=x> 'code' \*\*bold\*\*`/.test(inject), inject);
 }

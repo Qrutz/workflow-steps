@@ -1,11 +1,20 @@
 flowchart TD
   n1(["Start"])
-  n2{"Total over 1000?"}
-  n3{"Ok?"}
-  n4(["End"])
-  n5{{"Wait 10 minutes"}}
+  n2["? Reserve"]:::unknown
+  n3{"Total over 1000?"}
+  n4["? Human approval"]:::unknown
+  n5{"Not ok?"}
+  n6["? Release"]:::unknown
+  n7(["End"])
+  n8{{"Wait 10 minutes"}}
+  n9["? Ship"]:::unknown
   n1 --> n2
-  n2 -->|"yes"| n3
-  n2 -->|"no"| n5
-  n3 -->|"no"| n4
-  n3 -->|"yes"| n5
+  n2 --> n3
+  n3 -->|"yes"| n4
+  n3 -->|"no"| n8
+  n4 --> n5
+  n5 -->|"yes"| n6
+  n5 -->|"no"| n8
+  n6 --> n7
+  n8 --> n9
+  classDef unknown stroke-dasharray: 4 3

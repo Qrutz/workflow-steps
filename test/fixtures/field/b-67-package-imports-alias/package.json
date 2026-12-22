@@ -1,0 +1,6 @@
+{
+  "name": "b-67-repro",
+  "private": true,
+  "type": "module",
+  "imports": { "#lib/*": "./src/lib/*" }
+}
