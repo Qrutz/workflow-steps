@@ -174,7 +174,7 @@ const after = ir(`let ok = false; setHandler(cancel, () => { ok = true; });\nawa
 {
   const d = diffIR(before, after);
   const w = d.workflows[0]!;
-  check("the JSON is plain data with a stable shape", same(Object.keys(d), ["same", "summary", "workflows"]) && same(Object.keys(w), ["name", "status", "file", "steps", "changes", "replay"]) && JSON.stringify(JSON.parse(JSON.stringify(d))) === JSON.stringify(d) && w.changes.every((c) => typeof c.text === "string" && typeof c.markdown === "string" && c.item.id.length > 0), [Object.keys(d), Object.keys(w)]);
+  check("the JSON is plain data with a stable shape", same(Object.keys(d), ["same", "summary", "workflows"]) && same(Object.keys(w), ["name", "status", "file", "steps", "changes", "replay"]) && JSON.stringify(JSON.parse(JSON.stringify(d))) === JSON.stringify(d) && w.changes.every((c) => typeof c.text === "string" && typeof c.markdown === "string" && c.item.id.length > 0) && !/[\u0001\u0002]/.test(JSON.stringify(d)) && w.changes.some((c) => c.where?.inside[0]?.text === 'the "yes" arm of the new branch "Gift set?"'), [Object.keys(d), Object.keys(w)]);
   check("unchanged workflows are counted, not listed", diffIR({ ...before, workflows: [...before.workflows, ...ir("await ship(1);", "other").workflows] }, { ...after, workflows: [...after.workflows, ...ir("await ship(1);", "other").workflows] }).summary.unchanged === 1);
 
   const m = toDiffMermaid(before.workflows[0]!, after.workflows[0]!);

@@ -625,7 +625,9 @@ export function diffIR(before: StepsIR, after: StepsIR): IRDiff {
     if (!a) continue;
     const drafts = hash(a) === hash(b) ? [] : changesOf(compare(a, b));
     if (drafts.length === 0) { summary.unchanged++; continue; }
-    const changes = drafts.map(({ rank: _rank, ...c }): Change => ({ ...c, text: plain(c.text), markdown: markdownOf(c.text) }));
+    // Sentences were built with marked labels. Here they become plain text and Markdown.
+    const settle = (p?: Place): Place | undefined => (p ? { ...p, inside: p.inside.map((k) => ({ ...k, text: plain(k.text) })) } : undefined);
+    const changes = drafts.map(({ rank: _rank, where: at, from, ...c }): Change => ({ ...c, ...(at ? { where: settle(at)! } : {}), ...(from ? { from: settle(from)! } : {}), text: plain(c.text), markdown: markdownOf(c.text) }));
     const affected = changes.filter((c) => c.replay);
     const patches = new Map(affected.filter((c) => c.patch).map((c) => [c.patch!.id, c.patch!]));
     summary.changed++;
