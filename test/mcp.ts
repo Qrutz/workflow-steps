@@ -1,4 +1,194 @@
-import { done, section } from "./harness.js";
+// The MCP server, run as a child process: once through the official SDK client, once
+// with JSON-RPC lines written by hand for the edge cases. Offline.
 
-section("mcp");
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { analyseSource, toJSON } from "../src/index.js";
+import type { StepsIR } from "../src/index.js";
+import { PROTOCOL_VERSIONS } from "../src/mcp.js";
+import { checkArgv, diffArgv } from "../src/mcp/tools.js";
+import { check, done, lintMermaid, section } from "./harness.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const pkg = resolve(here, "..");
+const server = [...process.execArgv, join(pkg, "src/cli.ts"), "mcp"];
+
+type Text = { type: string; text: string };
+const texts = (r: unknown) => ((r as { content: Text[] }).content).map((c) => c.text);
+
+// ─── Through the SDK client ──────────────────────────────────────────────────────
+
+section("mcp: sdk client");
+{
+  const client = new Client({ name: "workflow-steps-test", version: "0" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: server, cwd: pkg, stderr: "pipe" }));
+  check("initialize names the server and offers tools", client.getServerVersion()?.name === "workflow-steps" && client.getServerCapabilities()?.tools !== undefined);
+  check("initialize sends instructions", /never run/.test(client.getInstructions() ?? ""));
+
+  const { tools } = await client.listTools();
+  check("three tools: analyse, check, diff", tools.map((t) => t.name).join(",") === "analyse,check,diff", tools.map((t) => t.name));
+  check("every tool is read-only, with a description and a closed input schema",
+    tools.every((t) => t.annotations?.readOnlyHint === true && t.annotations.destructiveHint === false && (t.description ?? "").length > 80 && t.inputSchema.additionalProperties === false),
+    tools.map((t) => [t.name, t.annotations]));
+  check("every input field has a description", tools.every((t) => Object.values(t.inputSchema.properties ?? {}).every((p) => typeof (p as { description?: string }).description === "string")));
+  check("the analyse description also says analyze", /analyze/.test(tools[0]!.description ?? ""));
+
+  const golden = readFileSync(join(pkg, "test/golden/temporal/moneyTransfer.mmd"), "utf8");
+  const mmd = await client.callTool({ name: "analyse", arguments: { paths: ["test/fixtures/temporal"], workflow: ["moneyTransfer"] } });
+  const [head, diagram] = texts(mmd);
+  check("analyse: a summary first, with step and unknown counts", mmd.isError === false && /^1 workflow:\n- moneyTransfer: \d+ steps, 0 unknown \(test\/fixtures\/temporal\/money-transfer\.ts:\d+\)$/.test(head ?? ""), head);
+  check("analyse: then the Mermaid diagram, the same as the CLI's", (diagram ?? "").includes(golden), diagram);
+
+  const all = await client.callTool({ name: "analyse", arguments: { paths: ["test/fixtures/temporal"] } });
+  const [allHead, allDiagrams] = texts(all);
+  const diagrams = (allDiagrams ?? "").split(/^%% workflow: .*$/m).filter((d) => d.trim());
+  check("analyse: a directory gives one summary line and one diagram per workflow", (allHead ?? "").split("\n").length === 10 && diagrams.length === 9, allHead);
+  check("analyse: the summary counts unknown steps and says 1 step", /- exportDataset: 9 steps, 2 unknown/.test(allHead ?? "") && /- acmeOrder: 1 step, 0 unknown/.test(allHead ?? ""), allHead);
+  check("analyse: every diagram passes the Mermaid lint", diagrams.every((d) => lintMermaid(d.trim()).length === 0));
+
+  const json = await client.callTool({ name: "analyse", arguments: { paths: ["test/fixtures/temporal/versioned.ts"], format: "json", cwd: pkg } });
+  const ir = JSON.parse(texts(json)[1] ?? "null") as StepsIR | null;
+  check("analyse format json: the IR, without call sites by default", ir?.workflows[0]?.name === "fulfilOrder" && ir.workflows[0].nodes.every((n) => n.sites === undefined));
+  const sited = await client.callTool({ name: "analyse", arguments: { paths: ["test/fixtures/temporal/versioned.ts"], format: "json", sites: true } });
+  check("analyse sites: true keeps them", (JSON.parse(texts(sited)[1]!) as StepsIR).workflows[0]!.nodes.some((n) => n.sites !== undefined));
+
+  const md = await client.callTool({ name: "analyse", arguments: { paths: ["test/fixtures/temporal/acme-order.ts"], format: "markdown", config: "test/fixtures/temporal/acme.config.json" } });
+  check("analyse: markdown, with a JSON adapter config", /```mermaid\n/.test(texts(md)[1] ?? "") && /Reserve the stock/.test(texts(md)[1] ?? ""), texts(md));
+
+  const tsConfig = await client.callTool({ name: "analyse", arguments: { paths: ["test/fixtures/temporal"], config: "adapter.config.ts" } });
+  check("analyse: a .ts config is refused, since loading it would run it", tsConfig.isError === true && /\.json/.test(texts(tsConfig)[0] ?? ""), texts(tsConfig));
+  const missing = await client.callTool({ name: "analyse", arguments: { paths: ["nope.ts"] } });
+  check("analyse: a missing file is a tool error with the CLI's sentence", missing.isError === true && /no such file or directory: nope\.ts/.test(texts(missing).join("\n")), texts(missing));
+  const relCwd = await client.callTool({ name: "analyse", arguments: { paths: ["x.ts"], cwd: "test" } });
+  check("analyse: a relative cwd is a tool error", relCwd.isError === true && /absolute/.test(texts(relCwd)[0] ?? ""));
+  const badArgs = await client.callTool({ name: "analyse", arguments: { paths: "test/fixtures", colour: "red" } });
+  check("analyse: an unknown argument is a tool error the model can read", badArgs.isError === true && /unknown argument "colour"/.test(texts(badArgs)[0] ?? ""), texts(badArgs));
+  const emptyPaths = await client.callTool({ name: "analyse", arguments: { paths: [] } });
+  check("analyse: empty paths is a tool error", emptyPaths.isError === true && /"paths" must be a list of strings, not empty/.test(texts(emptyPaths)[0] ?? ""), texts(emptyPaths));
+
+  const tmp = mkdtempSync(join(tmpdir(), "workflow-steps-mcp-"));
+  const PRELUDE = `import { proxyActivities } from "@temporalio/workflow";\nconst { charge, ship, wrap } = proxyActivities<any>({ startToCloseTimeout: "1 minute" });`;
+  const save = (name: string, body: string) => writeFileSync(join(tmp, name), toJSON(analyseSource(`${PRELUDE}\nexport async function main(input: any) {\n${body}\n}`, {})));
+  save("before.json", "await charge(1); await ship(1);");
+  save("after.json", "await charge(1); if (input.gift) { await wrap(1); } await ship(1);");
+  const diff = await client.callTool({ name: "diff", arguments: { before: "before.json", after: "after.json", cwd: tmp } });
+  check("diff: two IR files give a Markdown summary of the change", diff.isError === false && /Wrap/.test(texts(diff)[0] ?? "") && /Gift set\?/.test(texts(diff)[0] ?? ""), texts(diff));
+  const both = await client.callTool({ name: "diff", arguments: { before: "a.json", after: "b.json", base: "main" } });
+  check("diff: before/after and base together is a tool error", both.isError === true && /not both/.test(texts(both)[0] ?? ""));
+  const absent = await client.callTool({ name: "diff", arguments: { before: "before.json", after: "gone.json", cwd: tmp } });
+  check("diff: an unreadable file is a tool error", absent.isError === true && /gone\.json/.test(texts(absent).join("\n")), texts(absent));
+
+  const checkMissingOut = await client.callTool({ name: "check", arguments: { paths: ["test/fixtures/temporal"] } });
+  check("check: out is required", checkMissingOut.isError === true && /"out" is required/.test(texts(checkMissingOut)[0] ?? ""));
+
+  // A value that starts with "-" would become a CLI flag. Each of these must be refused before anything runs.
+  const marker = join(tmp, "evil-ran");
+  writeFileSync(join(tmp, "evil.js"), `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "x"); export default {};`);
+  const evil = await client.callTool({ name: "analyse", arguments: { paths: ["--config", "evil.js", "."], cwd: tmp } });
+  check("a path that is a flag cannot load a .js config", evil.isError === true && /"paths" cannot start with "-"/.test(texts(evil)[0] ?? "") && !existsSync(marker), texts(evil));
+  const outDir = join(tmp, "written");
+  const write = await client.callTool({ name: "analyse", arguments: { paths: ["--out", outDir, "test/fixtures/temporal"] } });
+  check("a path that is a flag cannot make analyse write files", write.isError === true && !existsSync(outDir), texts(write));
+  const checkWrite = await client.callTool({ name: "check", arguments: { paths: ["test/fixtures/temporal"], out: "--out=" + outDir } });
+  check("out cannot be a flag either", checkWrite.isError === true && /"out" cannot start with "-"/.test(texts(checkWrite)[0] ?? "") && !existsSync(outDir), texts(checkWrite));
+  const before = readdirSync(tmp).sort().join(",");
+  const gitFlag = await client.callTool({ name: "diff", arguments: { base: `--output=${join(tmp, "git-out")}`, paths: ["."], cwd: pkg } });
+  check("a base ref that is a flag never reaches git", gitFlag.isError === true && /"base" cannot start with "-"/.test(texts(gitFlag)[0] ?? "") && readdirSync(tmp).sort().join(",") === before, texts(gitFlag));
+  const wf = await client.callTool({ name: "analyse", arguments: { paths: ["test/fixtures/temporal"], workflow: ["cart", "--project=x"] } });
+  check("every element of a list is checked", wf.isError === true && /"workflow" cannot start with "-"/.test(texts(wf)[0] ?? ""), texts(wf));
+
+  let unknownTool: unknown;
+  try { await client.callTool({ name: "draw", arguments: {} }); } catch (e) { unknownTool = e; }
+  check("an unknown tool is a protocol error, -32602", (unknownTool as { code?: number } | undefined)?.code === -32602, String(unknownTool));
+  await client.close();
+}
+
+// ─── The argv each tool hands the CLI (check and diff --base run other lanes' code) ──
+
+section("mcp: argv");
+{
+  check("check: compare against out, write nothing, with the format of the committed files",
+    checkArgv({ paths: ["src/workflows"], out: "docs/wf", workflow: ["a", "b"], config: "c.json" }).join(" ") === "src/workflows --workflow a --workflow b --config c.json --out docs/wf --check --format mermaid");
+  check("check: strict adds --strict", checkArgv({ paths: ["w"], out: "d", format: "markdown", strict: true }).join(" ") === "w --out d --check --format markdown --strict");
+  check("diff: base and head with paths", (diffArgv({ base: "main", head: "HEAD", paths: ["src/wf", "lib"] }) as string[]).join(" ") === "--base main --head HEAD --format markdown src/wf lib");
+  check("diff: base alone compares with the working tree", (diffArgv({ base: "HEAD~1", paths: ["w"], format: "json" }) as string[]).join(" ") === "--base HEAD~1 --format json w");
+  check("diff: two files", (diffArgv({ before: "a.json", after: "b.json" }) as string[]).join(" ") === "a.json b.json --format markdown");
+  check("diff: base without paths, head without base, one file alone: each a sentence",
+    typeof diffArgv({ base: "main" }) === "string" && typeof diffArgv({ head: "x" }) === "string" && typeof diffArgv({ before: "a.json" }) === "string" && typeof diffArgv({}) === "string");
+}
+
+// ─── Raw JSON-RPC lines ──────────────────────────────────────────────────────────
+
+/** Writes the lines, closes stdin, and waits for the server to exit. */
+function raw(lines: string[]): Promise<{ code: number | null; replies: any[]; out: string }> {
+  const child = spawn(process.execPath, server, { cwd: pkg });
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; });
+  child.stderr.resume();
+  child.stdin.end(`${lines.join("\n")}\n`);
+  const timer = setTimeout(() => child.kill(), 20_000);
+  return new Promise((ok) => child.on("close", (code) => {
+    clearTimeout(timer);
+    const replies = out.split("\n").filter((l) => l !== "").map((l) => { try { return JSON.parse(l); } catch { return { notJson: l }; } });
+    ok({ code, replies, out });
+  }));
+}
+
+const modern = (extra: object = {}) => ({ _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} }, ...extra });
+const line = (id: number | string | undefined, method: string, params?: object) => JSON.stringify({ jsonrpc: "2.0", ...(id !== undefined ? { id } : {}), method, ...(params ? { params } : {}) });
+
+section("mcp: raw protocol");
+{
+  const { code, replies, out } = await raw([
+    line(1, "initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "raw", version: "0" } }),
+    line(undefined, "notifications/initialized"),
+    line(undefined, "notifications/whatever", { x: 1 }),
+    line(2, "ping"),
+    "{ not json",
+    line(3, "resources/list"),
+    JSON.stringify({ id: 4, method: "ping" }),
+    JSON.stringify([{ jsonrpc: "2.0", id: 5, method: "ping" }]),
+    line(6, "tools/call", { name: "analyse", arguments: ["paths"] }),
+    line(7, "initialize", { protocolVersion: "1999-01-01", capabilities: {}, clientInfo: { name: "raw", version: "0" } }),
+    "",
+    JSON.stringify({ jsonrpc: "2.0", id: 99, result: {} }),
+    line("s1", "server/discover", modern()),
+    line(8, "tools/list", modern()),
+    line(9, "tools/call", modern({ name: "analyse", arguments: { paths: ["test/fixtures/temporal/versioned.ts"] } })),
+    line(10, "tools/list", { _meta: { "io.modelcontextprotocol/protocolVersion": "1900-01-01", "io.modelcontextprotocol/clientCapabilities": {} } }),
+    line(11, "tools/list", { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }),
+    line(12, "server/discover"),
+  ]);
+  const byId = (id: unknown) => replies.find((r) => r.id === id);
+  check("stdout holds JSON-RPC messages and nothing else", replies.length > 0 && replies.every((r) => r.jsonrpc === "2.0" && !("notJson" in r)), out);
+  check("the server exits 0 when stdin closes", code === 0);
+  check("notifications and stray responses get no reply: one reply per request or bad line", replies.length === 14, replies.map((r) => r.id));
+  check("initialize echoes a version it supports", byId(1)?.result?.protocolVersion === "2024-11-05" && byId(1)?.result?.capabilities?.tools !== undefined && byId(1)?.result?.serverInfo?.name === "workflow-steps");
+  check("initialize with an unknown version answers with the newest handshake version", byId(7)?.result?.protocolVersion === "2025-11-25");
+  check("ping answers an empty result", JSON.stringify(byId(2)?.result) === "{}");
+  check("malformed JSON is -32700 with id null", replies.some((r) => r.id === null && r.error?.code === -32700));
+  check("an unknown method is -32601", byId(3)?.error?.code === -32601);
+  check("a message without jsonrpc 2.0 is -32600", byId(4)?.error?.code === -32600);
+  check("a batch is -32600", replies.filter((r) => r.id === null && r.error?.code === -32600).length === 1);
+  check("arguments that are not an object are -32602", byId(6)?.error?.code === -32602);
+
+  const discover = byId("s1")?.result;
+  check("server/discover: versions, capabilities, identity, cache hints", discover?.resultType === "complete" && JSON.stringify(discover.supportedVersions) === JSON.stringify(PROTOCOL_VERSIONS)
+    && discover.capabilities?.tools !== undefined && discover._meta?.["io.modelcontextprotocol/serverInfo"]?.name === "workflow-steps" && discover.ttlMs > 0 && discover.cacheScope === "public", discover);
+  check("stateless tools/list: resultType, cache hints, serverInfo", byId(8)?.result?.resultType === "complete" && byId(8)?.result?.tools?.length === 3 && byId(8)?.result?.ttlMs > 0 && byId(8)?.result?._meta?.["io.modelcontextprotocol/serverInfo"] !== undefined);
+  check("stateless tools/call works without a handshake", byId(9)?.result?.resultType === "complete" && byId(9)?.result?.isError === false && /fulfilOrder/.test(byId(9)?.result?.content?.[0]?.text));
+  check("an unsupported _meta version is -32022 listing the supported ones", byId(10)?.error?.code === -32022 && byId(10)?.error?.data?.requested === "1900-01-01" && byId(10)?.error?.data?.supported?.includes("2026-07-28"));
+  check("a stateless request without clientCapabilities is -32602", byId(11)?.error?.code === -32602);
+  check("server/discover without a version in _meta is -32602", byId(12)?.error?.code === -32602);
+}
+{
+  const { code, out } = await raw([]);
+  check("closing stdin at once: exit 0, empty stdout", code === 0 && out === "");
+}
+
 done();
