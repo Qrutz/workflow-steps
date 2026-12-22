@@ -208,6 +208,17 @@ function generatedFiles(): void {
   }
 }
 
+// ─── The field-test line ──────────────────────────────────────────────────────────
+//
+// README.md holds the token {{FIELD_LINE}} until it is replaced by one sentence that links
+// docs/field-test.md. While the token is there, a link to that page may point at nothing yet.
+// RELEASE_CHECK=1 fails while the token is there.
+
+const FIELD_TOKEN = "{{FIELD_LINE}}";
+const FIELD_PAGE = "docs/field-test.md";
+const fieldPending = read("README.md").includes(FIELD_TOKEN);
+const releaseCheck = process.env.RELEASE_CHECK === "1";
+
 // ─── Links ───────────────────────────────────────────────────────────────────────
 
 function walk(dir: string, keep: (rel: string) => boolean, out: string[] = []): string[] {
@@ -261,7 +272,11 @@ function links(rel: string): void {
     const [path, fragment] = target.split("#") as [string, string | undefined];
     const to = path === "" ? rel : relative(pkg, resolve(pkg, dirname(rel), decodeURIComponent(path))).split(sep).join("/");
     if (to.startsWith("..")) { bad.push(`${target}: points outside the repository`); continue; }
-    if (!existsSync(join(pkg, to))) { bad.push(`${target}: no such file`); continue; }
+    if (!existsSync(join(pkg, to))) {
+      if (to === FIELD_PAGE && fieldPending && !releaseCheck) { note(`${rel}: ${target} does not exist yet; allowed while README.md holds ${FIELD_TOKEN}`); continue; }
+      bad.push(`${target}: no such file`);
+      continue;
+    }
     if (ships(rel) && !ships(to)) bad.push(`${target}: ${rel} is in the npm tarball and ${to} is not`);
     if (fragment && to.endsWith(".md") && !anchors(to).has(fragment.toLowerCase())) bad.push(`${target}: ${to} has no heading with that anchor`);
   }
@@ -310,6 +325,11 @@ section("readme: options");
   check("--help lists options", known.size > 15, [...known].join(" "));
   for (const rel of ["README.md", "AGENTS.md", "llms.txt"]) if (existsSync(join(pkg, rel))) flags(rel, known);
 }
+
+section("readme: open placeholders");
+if (releaseCheck) check(`README.md: ${FIELD_TOKEN} has been replaced (RELEASE_CHECK=1)`, !fieldPending, `README.md still holds ${FIELD_TOKEN}`);
+else if (fieldPending) note(`README.md still holds ${FIELD_TOKEN}. RELEASE_CHECK=1 fails until it is replaced`);
+check(`${FIELD_TOKEN} is alone on its line`, !fieldPending || read("README.md").split("\n").some((l) => l.trim() === FIELD_TOKEN));
 
 section("readme: style and private details");
 {

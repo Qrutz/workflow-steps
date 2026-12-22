@@ -46,13 +46,14 @@ export async function moneyTransfer(t: Transfer) {
 becomes the picture on the right. The tool printed [this Mermaid](docs/assets/money-transfer.mmd), and Mermaid drew it.
 
 - Every branch is there, including the ones a run would not take. `condition` with a timeout is one step with two ways out.
-- The `try` is a frame. Its `catch` is the compensation below it.
+- A frame labelled `For each ...`, `While ...` or `Repeat` is a loop. Its steps run again on each pass. It is drawn once.
+- A frame joined to the block above it by a dashed `on failure` edge is a compensation. It runs when a step in that block fails. Here the `try` is the block and its `catch` the compensation.
 - `settle` lives in another file. Its three activities are drawn as a group.
 - A comment above a call, or after it, names the step. Variables and logging are not drawn.
 
 What it cannot follow it draws as an `unknown` step with a reason. It does not guess. The limits are listed under [what it does not handle](#what-it-does-not-handle).
 
-<!-- FIELD-TEST-NUMBERS: one line with the field-test result goes here, linking to [docs/field-test.md](docs/field-test.md) -->
+{{FIELD_LINE}}
 
 <br clear="right">
 
@@ -72,6 +73,8 @@ Mermaid is the default output. This is how you get a Mermaid diagram from Tempor
 ```sh
 npx workflow-steps src/workflows
 ```
+
+With several workflows, stdout is one flowchart after another, not one Mermaid document, and stderr says so: use `--workflow <name>`, `--out <dir>` or `--format markdown`.
 
 <!-- generated: workflow-steps src/workflows | in=main head=12 -->
 ```text
@@ -138,10 +141,15 @@ stale  docs/workflows/moneyTransfer.mmd: changed
 ```
 <!-- /generated -->
 
-Add `--strict` to also fail when a workflow has steps the analyser could not resolve. As a GitHub Action:
+Add `--strict` to also fail when a workflow has steps the analyser could not resolve. In GitHub Actions, one step after `actions/checkout` is enough:
 
 ```yaml
-- uses: actions/checkout@v4
+- run: npx --yes workflow-steps@0.1.0 src/workflows --out docs/workflows --check
+```
+
+Pin the version, in CI and in your `devDependencies`, so the files you write locally and the files CI expects are the same bytes. Or use the GitHub Action:
+
+```yaml
 - uses: OWNER/workflow-steps@v0
   with:
     mode: check
@@ -153,7 +161,7 @@ Add `--strict` to also fail when a workflow has steps the analyser could not res
 
 <img align="right" width="360" src="docs/assets/money-transfer-diff.png" alt="Workflow diff as a picture: an added branch and step in green, a changed wait in yellow, a removed activity in red with a dashed border">
 
-`diff` says what changed in each workflow between two commits, in words and as a picture. It reads both sides from git. Nothing is checked out.
+`diff` says what changed in each workflow between two commits, in words and as a picture. Run it inside the git repository. It reads both sides from git objects, and nothing is checked out. A partial clone needs the old side's blobs fetched first ([docs/ci.md](docs/ci.md#the-base-commit)).
 
 ```sh
 npx workflow-steps diff --base main src/workflows
@@ -170,11 +178,9 @@ moneyTransfer  (src/workflows/money-transfer.ts)
 ```
 <!-- /generated -->
 
-The picture on the right is `--format mermaid` for the same change ([source](docs/assets/money-transfer-diff.mmd)). Added is green, removed is red and dashed, changed is yellow. Each label also carries `+`, `-` or `~`, so colour is not the only cue.
+The picture on the right is `--format mermaid` for the same change ([source](docs/assets/money-transfer-diff.mmd)). Added is green, removed is red and dashed, changed is yellow, moved is blue. Each label also carries `+`, `-`, `~` or `>`, so colour is not the only cue.
 
-`--format markdown` is a pull request comment with the sentences and the picture. `--json` is the same as data. `--exit-code` exits 1 when a workflow changed.
-
-By default the output also counts the changes that can break replay of open executions and says how many are behind `patched()`. The example above turns that off with `--no-replay-note`.
+`--format markdown` is a pull request comment with the sentences and the picture. `--json` is the same as data. `--exit-code` exits 1 when a workflow changed. By default the output also counts the changes that can break replay of open executions and says how many are behind `patched()`. The example above turns that off with `--no-replay-note`.
 
 To get the comment on every pull request, updated as commits arrive:
 
@@ -194,7 +200,6 @@ jobs:
           paths: src/workflows
 ```
 
-<!-- RECHECK: the action has been tested locally against a fake GitHub API and has not yet run on GitHub. Remove this sentence after the first real run. -->
 The action has been tested locally and has not yet run on GitHub. Details, forks, permissions and other CI systems: [docs/ci.md](docs/ci.md). Ready files: [examples/github](examples/github).
 
 <br clear="right">
@@ -205,9 +210,8 @@ If a user asks "what does this workflow do", "visualize a Temporal workflow" or 
 
 - MCP server on stdio, with the read-only tools `analyse`, `check` and `diff`: `claude mcp add workflow-steps -- npx -y workflow-steps mcp`. Other clients: [docs/mcp.md](docs/mcp.md).
 - `--json` on any command makes stdout one JSON document. On failure it is `{ "ok": false, "error": "..." }`.
-- stdout is the result and nothing else. Messages for a person go to stderr.
+- stdout is the result and nothing else. Messages for a person go to stderr. The same input gives the same bytes.
 - Exit codes: 0 done, 1 a check failed (stale diagram, `--strict`, `diff --exit-code`), 2 bad usage or unreadable input.
-- Output is deterministic. The same input gives the same bytes.
 
 ## What is read
 
@@ -235,7 +239,7 @@ If a user asks "what does this workflow do", "visualize a Temporal workflow" or 
 
 A box is a step. Arithmetic, logging and `if (x) throw` are not drawn. A decision is drawn only where it changes which steps run.
 
-**Labels** come from, in this order: the call's Temporal `summary` option, a one-line comment above the statement or after it, the identifier (`chargeCustomer` reads "Charge customer", `sleep("2 days")` reads "Wait 2 days").
+**Labels** come from, in this order: the call's Temporal `summary` option, a short comment above the statement or after it, the identifier (`chargeCustomer` reads "Charge customer", `sleep("2 days")` reads "Wait 2 days"). Reading comments is a heuristic: one that reads like a note to a developer is skipped, and a note can still become a label. To set a label for sure, write `// @step Charge the card` above the call.
 
 **Wrapper SDKs.** If your team wraps Temporal in its own SDK, describe the wrapper in a config file and pass `--config`. Rules map a call to a step kind and a label. See [docs/adapters.md](docs/adapters.md).
 
@@ -271,12 +275,10 @@ Not handled yet:
 - `continue` or `break` inside a `try` that has a `finally` is not drawn through the `finally` frame.
 - Workflows exported with CommonJS `module.exports` are not found.
 - Helper calls nested more than 8 deep become `unknown` steps (`maxDepth` in the config).
-- Labels from comments are a heuristic. A developer note above a call can become the step's label. Give the call a `summary`, or write `// @step Charge the card`.
 - The diff compares steps. A change in arguments or inside an activity is not a difference.
 
 When no workflow is found, the exit code is 0 unless `--check` or `--strict` is given. `--strict` fails on `unknown` steps. It cannot fail on a step the analyser did not see at all.
 
-<!-- RECHECK: the "not handled yet" list is from the analyser state at tag field-after. Update it from docs/field-test.md when the re-test is in. -->
 If a diagram is wrong, an issue with the smallest workflow that shows it is the most useful report.
 
 ## Other ways to see a Temporal workflow

@@ -14,7 +14,14 @@ The same text for every listing:
 
 Verified on 2026-12-22 against modelcontextprotocol.io/registry/quickstart and /registry/authentication. The registry is in preview; it stores metadata only and does not review entries.
 
-Before: `OWNER` replaced in `server.json` (`name`, `repository.url`) and in `package.json` (`mcpName`), the two names equal, and that `package.json` published to npm. `version` and `packages[0].version` in `server.json` equal the npm version. `description` at most 100 characters (it is 81).
+Before:
+
+1. `OWNER` replaced in `server.json` (`name`, `repository.url`) with the GitHub user or organisation. With GitHub login the name must start with `io.github.<owner>/`. A custom prefix such as `com.example/` needs DNS verification instead.
+2. `OWNER` replaced in `mcpName` in `package.json` too. It must equal `name` in `server.json`. The registry checks it on the published npm package, so it has to be in the version you publish.
+3. `version` and `packages[0].version` in `server.json` equal the npm version. `description` at most 100 characters (it is 81).
+4. `npm publish` done. The registry holds metadata only, so the package must be on npm first.
+
+`server.json` stays in the repository. It is not in the npm tarball and does not need to be: `mcp-publisher` reads it from the repo root. (These notes used to be a "For maintainers" section at the end of `docs/mcp.md`; they moved here so the shipped docs are for users only.)
 
 ```sh
 brew install mcp-publisher            # or the release binary from github.com/modelcontextprotocol/registry
@@ -27,7 +34,7 @@ curl "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.<ow
 
 Namespace rule: with GitHub login the name must start with `io.github.<owner>/`. If `<owner>` is a personal account, the steps above work. If it is an **organisation**: you must be an Owner of it, and `mcp-publisher login github` cannot publish to an org namespace today (registry issue #1468). Use `mcp-publisher login github --token <PAT>` with a classic PAT that has `read:org`, or a fine-grained PAT with Organization permissions, Members, Read-only. Or publish from GitHub Actions (OIDC), as in modelcontextprotocol.io/registry/github-actions.
 
-On each new version: bump both versions in `server.json`, `npm publish`, then `mcp-publisher publish` again.
+On each new version: bump both versions in `server.json`, `npm publish`, then `mcp-publisher publish` again. The registry documents a GitHub Actions workflow that publishes on each release (modelcontextprotocol.io/registry/github-actions).
 
 ## 2. Glama (glama.ai/mcp/servers)
 
@@ -51,5 +58,5 @@ Not verified. Third-party guides say PulseMCP copies servers from the official r
 
 ## Not for this server
 
-- The Claude Connectors Directory: per `docs/mcp.md` it takes remote servers. Not re-checked.
+- The Claude Connectors Directory: it takes remote servers, and this is a local stdio server. Not re-checked.
 - modelcontextprotocol/servers on GitHub: its README now holds only the reference servers and points to the registry for everything else. Do not open a PR there.

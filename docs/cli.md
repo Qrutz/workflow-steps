@@ -38,13 +38,13 @@ workflow-steps <files or dirs...> [options]
 | Option | Meaning |
 |---|---|
 | `--format mermaid\|json\|markdown\|html` | Output. Default `mermaid`. `markdown` is a fenced Mermaid block per workflow. `html` is one page that renders in a browser. |
-| `--json` | Same as `--format json`: the step graph (the IR, see [ir.md](ir.md)). With `--out` or `--strict`, stdout is a JSON report instead (see below). |
+| `--json` | Without `--out` and `--strict`: the step graph on stdout, the same as `--format json` (the IR, see [ir.md](ir.md)). With `--out` or `--strict`: stdout is a JSON report instead (see below), and the format of the files is still `--format`, default `mermaid`. |
 | `--out <dir>` | Write one file per workflow instead of printing. With `--format html`, one `index.html`. |
 | `--check` | With `--out`: write nothing, compare, exit 1 when a file is missing, different or left over. |
 | `--strict` | Exit 1 when any workflow has `unknown` steps. |
 | `--max-unknown <n>` | Unknown steps allowed per workflow. Implies `--strict`. Default 0. |
 | `--max-unlabeled <n>` | Activities and children with a derived label allowed per workflow. Implies `--strict`. Default: no limit. |
-| `--workflow <name>` | Only this workflow function. Repeatable. |
+| `--workflow <name>` | Only this workflow function. Repeatable. The bare name and the `name~2` form the output prints both work. A name that matches no workflow is exit 2, and the message lists the workflows that were found. |
 | `--project <tsconfig.json>` | Follow tsconfig `paths` aliases when resolving helpers. |
 | `--config <file>` | Adapter rules for a wrapper SDK. See [adapters.md](adapters.md). |
 | `--direction TD\|LR` | Mermaid flow direction. Default `TD`. |
@@ -59,15 +59,18 @@ A file given by name is always analysed. A directory is walked, and these are sk
 
 - directories named `node_modules`, `dist`, `build`, `out`, `coverage`, `test`, `tests`, `__tests__`, `__mocks__`, and every directory whose name starts with `.`,
 - symlinked directories,
-- files that are not `.ts`, `.tsx`, `.mts` or `.cts`, declaration files, and `*.test.ts` / `*.spec.ts`.
+- files that are not `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs` or `.jsx`, declaration files, and `*.test.*` / `*.spec.*`,
+- a `.js` file with a TypeScript file of the same name beside it, and a `.js` file larger than 400 kB.
 
 Of the files left, only those that import `@temporalio/workflow` (or a module your config names), directly or through relative imports, are analysed. Steps only come from those modules, so nothing is lost. This is a text scan, so pointing the tool at a repository root is fine: `npx workflow-steps .` reads every file once and parses only the Temporal ones. When a config has a rule that can match a call from any module (a `callee` rule, or a `name` rule without `import`), every file is analysed.
+
+After the analysis, stderr has one line that says what was found: `3 workflows in 12 files: a (8 steps), b (5 steps, 2 unknown), c (3 steps)`. It names at most 10 workflows. The line is left out with `--check` and `--strict`, which print their own.
 
 When no workflow is found, stdout is empty (or an IR with `"workflows": []`), stderr says what counts as a workflow and where to point the tool, and the exit code is 0. With `--check` or `--strict` it is 1.
 
 ### Output
 
-- **mermaid** on stdout: one `flowchart` per workflow, each after a `%% workflow: <name>` comment line. With several workflows this is several diagrams in a row, not one valid Mermaid document. For several workflows, use `--out` (one `.mmd` file each) or `--format markdown`.
+- **mermaid** on stdout: one `flowchart` per workflow, each after a `%% workflow: <name>` comment line. With several workflows this is several diagrams in a row, not one valid Mermaid document, and stderr says so in a `note:` line. For one diagram use `--workflow <name>`. For several, use `--out <dir>` (one `.mmd` file each) or `--format markdown`.
 - **markdown**: a `## <name>` section with a fenced `mermaid` block per workflow. GitHub and most doc sites render it.
 - **json**: the IR. See [ir.md](ir.md).
 - **html**: one page with every workflow's diagram, its file and line, a "Download SVG" button and the Mermaid source to copy. This is the way to get SVG without installing anything else. The page loads Mermaid 12.4.1 from `cdn.jsdelivr.net`, pinned and checked with a subresource integrity hash, so **opening the page needs network access**. Without it, the page says so and still shows the Mermaid source. Names, titles and labels come from the analysed code and are escaped. The page's Content-Security-Policy allows no script except Mermaid and the page's own.
@@ -131,7 +134,7 @@ This one is from `workflow-steps src/workflows --workflow cart --out docs/workfl
 | `fix` | `--check`, when stale | The command that brings the directory up to date. |
 | `strict` | `--strict`, `--max-unknown`, `--max-unlabeled` | Per workflow: `ok`, `steps` (nodes other than start, end and decision), and the `unknown` and `unlabeled` findings, each `{ id, label, reason, loc: { file, line, endLine } }`. |
 
-`--json` sets the format to `json`. Give `--format` as well to write other files and still get the JSON report: `--out docs/workflows --format mermaid --json`. Without `--out` or `--strict`, `--json` with a `--format` other than `json` is a usage error, because stdout cannot be both.
+With `--out` or `--strict`, `--json` does not change the format. `--out docs/workflows --check --json` checks the same `.mmd` files as `--out docs/workflows --check`. To write or check `.json` files, give `--format json`. Without `--out` or `--strict`, `--json` with a `--format` other than `json` is a usage error, because stdout cannot be both.
 
 ## check: is the committed diagram stale
 

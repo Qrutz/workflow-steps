@@ -12,13 +12,15 @@ npx workflow-steps src/workflows --workflow moneyTransfer       # one workflow
 npx workflow-steps src/workflows --workflow moneyTransfer --json --no-sites   # the step graph
 ```
 
-Pass a directory, a file, or `.` for the whole repository. The summary of what was found is on stderr with `--strict`:
+Pass a directory, a file, or `.` for the whole repository. stderr has one line that says what was found, with step and unknown counts:
 
-<!-- generated: workflow-steps src/workflows --strict | in=main stream=stderr -->
+<!-- generated: workflow-steps src/workflows | in=main stream=stderr -->
 ```text
-ok   moneyTransfer: 10 steps, 0 unknown, 6 unlabeled
+1 workflow in 2 files: moneyTransfer (10 steps)
 ```
 <!-- /generated -->
+
+A `--workflow` name that matches nothing is exit 2, and the message lists the workflows that were found. With several workflows, the Mermaid on stdout is several flowcharts in a row, not one document: use `--workflow <name>` to get one.
 
 Reading the Mermaid:
 
@@ -65,7 +67,7 @@ npx workflow-steps src/workflows --out docs/workflows            # write or upda
 npx workflow-steps src/workflows --out docs/workflows --check    # exit 1 when stale, writes nothing
 ```
 
-After you edit workflow code in a project that commits its diagrams, run the first command and include the changed files in your commit. For a JSON report from the check, give the format too: `--check --format mermaid --json`. Without `--format`, `--json` checks `.json` files.
+After you edit workflow code in a project that commits its diagrams, run the first command and include the changed files in your commit. For a JSON report from the check, add `--json`: it checks the same files and prints the report on stdout.
 
 ## Output contract
 
