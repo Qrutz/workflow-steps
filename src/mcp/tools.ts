@@ -146,28 +146,31 @@ const flags = (name: string, values: unknown) => ((values as string[] | undefine
 const one = (name: string, value: unknown) => (typeof value === "string" ? [`--${name}`, value] : []);
 const sourceArgv = (a: Args) => [...(a.paths as string[]), ...flags("workflow", a.workflow), ...one("project", a.project), ...one("config", a.config)];
 
+// The CLI's stderr lines for a person (what was found, the note on several flowcharts) are left out: the summary below says it.
+const analyseQuiet = (argv: string[], io: Io) => runAnalyse(argv, io, { notes: false });
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function summary(ir: StepsIR): string {
-  if (ir.workflows.length === 0) return "No workflows found. A workflow is an exported async function with at least one step.";
+  if (ir.workflows.length === 0) return "No workflows found. A workflow is an exported function that calls Temporal's workflow API: an activity, a child workflow, a timer or a wait.";
   const counts = check(ir).workflows;
   const lines = ir.workflows.map((wf, i) => `- ${wf.name}: ${plural(counts[i]!.steps, "step")}, ${counts[i]!.unknown.length} unknown (${wf.loc.file}:${wf.loc.line})`);
   return `${plural(ir.workflows.length, "workflow")}:\n${lines.join("\n")}`;
 }
 
 async function analyse(a: Args, cwd: string): Promise<ToolResult> {
-  const graph = await run(runAnalyse, [...sourceArgv(a), "--format", "json", "--no-sites"], cwd);
+  const graph = await run(analyseQuiet, [...sourceArgv(a), "--format", "json", "--no-sites"], cwd);
   if (graph.code === EXIT.usage) return failed(graph);
   const format = (a.format as string | undefined) ?? "mermaid";
-  const shown = format === "json" && !a.sites ? graph : await run(runAnalyse, [...sourceArgv(a), "--format", format], cwd);
+  const shown = format === "json" && !a.sites ? graph : await run(analyseQuiet, [...sourceArgv(a), "--format", format], cwd);
   if (shown.code === EXIT.usage) return failed(shown);
   let ir: StepsIR;
   try { ir = JSON.parse(graph.out) as StepsIR; } catch { return failed(graph); }
   return { content: text(summary(ir), capped(shown.out), stderr(shown)), isError: false };
 }
 
-/** Exported for the tests: the argv each tool hands to the CLI. `--check` compares and writes nothing; `--json` makes stdout the report. */
-export const checkArgv = (a: Args) => [...sourceArgv(a), "--out", a.out as string, "--check", "--format", (a.format as string | undefined) ?? "mermaid", ...(a.strict ? ["--strict"] : []), "--json"];
+/** Exported for the tests: the argv each tool hands to the CLI. `--check` compares and writes nothing; with `--out`, `--json` makes stdout the report and leaves the format alone. */
+export const checkArgv = (a: Args) => [...sourceArgv(a), "--out", a.out as string, "--check", ...(a.format !== undefined ? ["--format", a.format as string] : []), ...(a.strict ? ["--strict"] : []), "--json"];
 
 async function checkTool(a: Args, cwd: string): Promise<ToolResult> {
   const r = await run(runAnalyse, checkArgv(a), cwd);

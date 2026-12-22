@@ -47,7 +47,7 @@ TGZ=$(ls "$WORK"/workflow-steps-*.tgz)
 
 # What the repo's own build prints for the fixtures: every installed copy must match it.
 REF=$(consumer reference)
-(cd "$REF" && node "$REPO/dist/cli.js" src/workflows >"$WORK/expected.mmd")
+(cd "$REF" && node "$REPO/dist/cli.js" src/workflows >"$WORK/expected.mmd" 2>/dev/null)
 
 # ── Installed as a dependency ──
 APP=$(consumer app)

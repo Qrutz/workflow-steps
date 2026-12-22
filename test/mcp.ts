@@ -58,6 +58,9 @@ section("mcp: sdk client");
   const diagrams = (allDiagrams ?? "").split(/^%% workflow: .*$/m).filter((d) => d.trim());
   check("analyse: a directory gives one summary line and one diagram per workflow", (allHead ?? "").split("\n").length === 10 && diagrams.length === 9, allHead);
   check("analyse: the summary counts steps and unknown steps", /- exportDataset: 9 steps, 2 unknown/.test(allHead ?? "") && /- acmeOrder: 5 steps, 4 unknown/.test(allHead ?? ""), allHead);
+  check("analyse: no stderr block; the CLI's notes for a person are left out", texts(all).length === 2 && !texts(all).some((t) => /flowcharts in a row|workflows in \d+ files/.test(t)), texts(all).slice(2));
+  const noSuch = await client.callTool({ name: "analyse", arguments: { paths: ["test/fixtures/temporal"], workflow: ["nope"] } });
+  check("analyse: a workflow name that matches nothing is a tool error that lists the names found", noSuch.isError === true && /no workflow named "nope" in test\/fixtures\/temporal; the workflows found are: .*moneyTransfer/.test(texts(noSuch).join("\n")), texts(noSuch));
   check("analyse: every diagram passes the Mermaid lint", diagrams.every((d) => lintMermaid(d.trim()).length === 0));
 
   const json = await client.callTool({ name: "analyse", arguments: { paths: ["test/fixtures/temporal/versioned.ts"], format: "json", cwd: pkg } });
@@ -201,7 +204,7 @@ section("mcp: diff");
 section("mcp: argv");
 {
   check("check: compare against out, write nothing, report as JSON",
-    checkArgv({ paths: ["src/workflows"], out: "docs/wf", workflow: ["a", "b"], config: "c.json" }).join(" ") === "src/workflows --workflow a --workflow b --config c.json --out docs/wf --check --format mermaid --json");
+    checkArgv({ paths: ["src/workflows"], out: "docs/wf", workflow: ["a", "b"], config: "c.json" }).join(" ") === "src/workflows --workflow a --workflow b --config c.json --out docs/wf --check --json");
   check("check: strict adds --strict", checkArgv({ paths: ["w"], out: "d", format: "markdown", strict: true }).join(" ") === "w --out d --check --format markdown --strict --json");
   check("diff: markdown is capped by the CLI to fit this server's limit",
     (diffArgv({ base: "main", head: "HEAD", paths: ["src/wf", "lib"] }) as string[]).join(" ") === `--base main --head HEAD --format markdown --max-length ${MAX_OUTPUT} src/wf lib`);

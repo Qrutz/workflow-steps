@@ -80,4 +80,4 @@ A label read from an argument was written by a person, so it wins over a comment
 
 ## A complete example
 
-[`examples/rhetra.config.ts`](../examples/rhetra.config.ts) maps a wrapper SDK with eight kinds of call: writes, reads through a lazy query builder, callable functions, child modules, an approval, a durable sweep, a model call from another package, and a labelling wrapper. The test suite runs it against two real modules written for that SDK and compares the result with the analyser that SDK ships.
+[`examples/rhetra.config.ts`](../examples/rhetra.config.ts) maps a wrapper SDK with eight kinds of call: writes, reads through a lazy query builder, callable functions, child modules, an approval, a durable sweep, a model call from another package, and a labelling wrapper. It is an example adapter for a wrapper SDK built on Temporal, written by the author of this tool for their own SDK. The test suite runs it against short workflow snippets written for that SDK.

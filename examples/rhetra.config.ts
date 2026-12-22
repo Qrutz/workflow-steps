@@ -1,5 +1,7 @@
 /**
- * An adapter for a wrapper SDK, as an example of how far the config goes.
+ * An example adapter for a wrapper SDK built on Temporal, to show how far the config goes.
+ * Rhetra is the author of workflow-steps, and `@rhetra/workflow` is Rhetra's own wrapper SDK.
+ * You do not need it: the file is here to copy from.
  *
  * `@rhetra/workflow` is a workflow SDK built on Temporal: it re-exports Temporal's own
  * API (`sleep`, `condition`, `startChild`, ...) and adds its own durable calls
@@ -17,7 +19,7 @@ import type { CallInfo, ChainSegment, StepOverride, StepRule, StepsConfig } from
 
 const SDK = "@rhetra/workflow";
 
-/** An optional slice of the workspace catalog: nicer names, and which callables spend a model. */
+/** Optional hints the caller can pass in: nicer labels and slugs, and which callables call a model. */
 export interface RhetraHints {
   actions?: Record<string, { slug: string; label?: string; model?: boolean }>;
   functions?: Record<string, { slug: string; label?: string; model?: boolean }>;

@@ -29,7 +29,8 @@ const SCRIPT = `(async () => {
     for (const s of sections) say(s.querySelector(".diagram"), "Mermaid could not be loaded from cdn.jsdelivr.net. The Mermaid source is below.");
     return;
   }
-  mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
+  // useMaxWidth false: each diagram keeps its natural size, and a wide one scrolls sideways.
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", flowchart: { useMaxWidth: false } });
   let n = 0;
   for (const s of sections) {
     const box = s.querySelector(".diagram");
@@ -65,8 +66,8 @@ document.addEventListener("click", async (ev) => {
 const STYLE = `body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 70rem; padding: 0 1rem; color: #1f2328; }
 h2 { margin-top: 3rem; border-bottom: 1px solid #d0d7de; padding-bottom: .25rem; }
 .where { color: #59636e; font-size: 13px; }
-.diagram { overflow-x: auto; padding: 1rem 0; }
-.diagram svg { max-width: 100%; height: auto; }
+.diagram { overflow-x: auto; padding: 1rem; border: 1px solid #d0d7de; border-radius: 6px; }
+.diagram svg { display: block; max-width: none; margin: 0 auto; }
 pre { background: #f6f8fa; padding: .75rem; overflow-x: auto; font-size: 13px; }
 button { font: inherit; margin-right: .5rem; }
 `;

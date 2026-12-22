@@ -117,7 +117,7 @@ Draws each workflow as a diagram of its steps. Use it to understand or explain a
 |---|---|---|
 | `paths` | string[], required | Files or directories. A directory is walked as the command line walks it: see "Which files are read" in [cli.md](cli.md). |
 | `cwd` | string | Absolute directory that relative paths resolve against. |
-| `workflow` | string[] | Only these workflow functions. |
+| `workflow` | string[] | Only these workflow functions. A name that matches no workflow is an error (`isError: true`) whose sentence lists the workflows that were found. |
 | `format` | `mermaid` (default), `markdown`, `json` | `json` is the step graph, see [ir.md](ir.md). |
 | `sites` | boolean | `json` only: keep call-site offsets. Default false. |
 | `project` | string | A `tsconfig.json`, to follow `paths` aliases. |
@@ -148,7 +148,7 @@ Two things keep the result small enough for an agent's context:
 
 ### check
 
-Says whether the diagrams committed in a directory still match the code. It runs `workflow-steps <paths> --out <out> --check --format <format> --json`, which compares and writes nothing.
+Says whether the diagrams committed in a directory still match the code. It runs `workflow-steps <paths> --out <out> --check --json`, with `--format <format>` when `format` is given. That compares and writes nothing.
 
 | Argument | Type | Meaning |
 |---|---|---|
@@ -170,7 +170,7 @@ With `paths: ["src/workflows"]` and `out: "docs/workflows"`, after someone edite
     { "path": "docs/workflows/fulfilOrder.mmd", "status": "changed" },
     { "path": "docs/workflows/oldFlow.mmd", "status": "leftover" }
   ],
-  "fix": "npx workflow-steps src/workflows --out docs/workflows --format mermaid --json"
+  "fix": "npx workflow-steps src/workflows --out docs/workflows --json"
 }
 ```
 
@@ -228,28 +228,3 @@ It supports these protocol revisions:
 
 Methods: `initialize`, `server/discover`, `ping`, `tools/list`, `tools/call`. Other notifications are ignored. JSON-RPC batches are not supported.
 The tests drive the server with the official TypeScript SDK client, from the source and from the built `dist/cli.js`.
-
-## For maintainers
-
-Notes for publishing. None of this has been done.
-
-### Official MCP Registry
-
-The registry at `registry.modelcontextprotocol.io` holds metadata only; the package must be on npm first. It is in preview. Steps, from [the quickstart](https://modelcontextprotocol.io/registry/quickstart):
-
-1. Replace `OWNER` in `server.json` with the GitHub user or organisation. With GitHub login the name must start with `io.github.<owner>/`. A custom prefix such as `com.example/` needs DNS verification instead.
-2. Replace `OWNER` in `mcpName` in `package.json` too. It must equal `name` in `server.json`. The registry checks it on the published npm package, so it has to be in the version you publish.
-3. Keep `version` and `packages[0].version` in `server.json` equal to the npm version. `description` is at most 100 characters.
-4. `npm publish`.
-5. Install the publisher: `brew install mcp-publisher`, or the binary from the `modelcontextprotocol/registry` GitHub releases.
-6. `mcp-publisher validate`, then `mcp-publisher login github`, then `mcp-publisher publish`.
-7. Check: `curl "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.<owner>/workflow-steps"`.
-
-The registry documents a GitHub Actions workflow for publishing on each release.
-
-### Other directories
-
-Not checked for this page. Their submission steps change often; read each site before acting.
-
-- Some directories (for example Glama, mcp.so and PulseMCP) list servers, and some read from the official registry, so publish there first.
-- The Claude Connectors Directory takes remote servers. This is a local stdio server.

@@ -41,7 +41,7 @@ To force a TypeScript version with pnpm 10 or later, `overrides` goes in `pnpm-w
 
 ## The tarball
 
-About 83 kB packed and 290 kB unpacked. It ships `dist` (JavaScript and `.d.ts`, no source maps, because `src` is not shipped), `schema`, `docs`, `examples`, and the top-level text files. `prepack` builds, so `npm pack` and `npm publish` always ship a fresh `dist`.
+About 430 kB packed and 830 kB unpacked, 77 files (measured with `npm pack --dry-run` for 0.1.0). It ships `dist` (JavaScript and `.d.ts`, no source maps, because `src` is not shipped), `schema`, `docs`, `examples`, and the top-level text files. The two README pictures in `docs/assets` are about 290 kB of that. They ship so that the README's image links work inside the package too. `prepack` builds, so `npm pack` and `npm publish` always ship a fresh `dist`.
 
 ## The html format
 
