@@ -4,13 +4,13 @@ One JSON document per analysis. It is the only thing the outputs read: Mermaid, 
 
 - Schema: [`schema/ir.schema.json`](../schema/ir.schema.json) (JSON Schema draft-07).
 - Types: `StepsIR`, `Workflow`, `StepNode`, `Region`, `Edge`, `Handler` from `workflow-steps`.
-- Version: `irVersion`, currently `"1.0"`.
+- Version: `irVersion`, currently `"1.1"`. 1.1 added the `opaque-call` unknown code and the subtypes marked "1.1" below.
 
 ## Document
 
 ```json
 {
-  "irVersion": "1.0",
+  "irVersion": "1.1",
   "generator": { "name": "workflow-steps", "version": "0.1.0" },
   "workflows": [ ... ],
   "diagnostics": [ { "severity": "warning", "message": "...", "file": "...", "line": 12 } ]
@@ -52,7 +52,7 @@ The graph is given twice on purpose. `edges` say what follows what. `body` and e
 | `waitsFor` | On a wait: the signals and updates whose handlers write what its predicate reads. |
 | `unknown` | `{ code, message }`. Only on `unknown` nodes. |
 | `region` | The innermost region. Absent at the top level. |
-| `loc` | `{ file, line, endLine }`. `file` is relative to the analysis root. Lines are 1-based. |
+| `loc` | `{ file, line, endLine }`. `file` is relative to the analysis root (the working directory by default). A file outside the root is relative to the directory the entry files share. It is never absolute. Lines are 1-based. |
 | `sites` | The call expressions the node stands for. See "Call sites". |
 
 ### Node kinds
@@ -60,12 +60,12 @@ The graph is given twice on purpose. `edges` say what follows what. `body` and e
 | Kind | What it is | Subtypes |
 |---|---|---|
 | `start` | The workflow function's entry. One per workflow, id `<workflow>/start`. | |
-| `activity` | An activity call. With an adapter, any durable call the adapter maps here. | `local` |
+| `activity` | An activity call, or a Nexus operation. With an adapter, any durable call the adapter maps here. | `local`, `nexus` (`executeOperation`, 1.1), `nexus-start` (`startOperation`, 1.1) |
 | `child` | A child workflow. | `start`, `execute` |
-| `timer` | `sleep`. | |
-| `wait` | Something the workflow waits for. | `condition`, `trigger`, `child-result` |
+| `timer` | `sleep`, or `setTimeout` in workflow code. `durationMs` is present only when the length is static. A computed length is labelled "Wait, time computed". | |
+| `wait` | Something the workflow waits for. | `condition`, `trigger`, `child-result`, `handlers` (`condition(allHandlersFinished)`, 1.1), `nexus-result` (1.1), `cancellation` (`await CancellationScope.current().cancelRequested`, 1.1) |
 | `signal` | A message sent to another workflow. | `signal`, `cancel` |
-| `decision` | An `if`, `switch` or ternary that changes which steps run. | `if`, `switch` |
+| `decision` | An `if`, `switch`, ternary or short-circuit (`a && await b()`, `x ?? await y()`) that changes which steps run. | `if`, `switch`, `try` (a `try` with no visible step whose `catch` holds steps, 1.1) |
 | `marker` | A version gate, or a recursive call that is not expanded. | `patch`, `deprecate-patch`, `repeat` |
 | `continue-as-new` | Ends this execution and starts the next. | |
 | `end` | An arm that ends. | `return`, `fail`, `break`, `continue` |
@@ -83,9 +83,12 @@ A node other than a `decision` can have `arms`: a `wait` with a timeout has `rec
 | `unresolved-import` | The called function is imported from a project file that could not be read. |
 | `depth-limit` | Helper calls nested deeper than the analyser follows (default 8). |
 | `query-step` | A step inside a query handler. Temporal does not allow it. |
-| `unresolved-handler` | A `setHandler` whose definition is not a visible `defineSignal` / `defineUpdate` / `defineQuery`. |
+| `unresolved-handler` | A `setHandler` whose definition is not a visible `defineSignal` / `defineUpdate` / `defineQuery`. The handler's `kind` is then a placeholder (`signal`): the real kind is not known. |
+| `opaque-call` | (1.1) An awaited call the analyser cannot follow: a function received as a parameter, a function imported from a package, a class member it could not resolve, an awaited class instance, or closures kept in a list that nobody is seen to run. It may run steps. Nothing proves it does not. The message says which case, and points to `docs/adapters.md` for package calls. |
 
 An unknown node keeps its place in the flow. The edges around it are real. Only its identity is missing.
+
+A signal whose name is a run-time value (`handle.signal(nameVariable)`) is `unknown` with `computed-name`, not a `signal` node.
 
 ## Region
 
@@ -104,13 +107,13 @@ An unknown node keeps its place in the flow. The edges around it are real. Only 
 |---|---|---|---|
 | `arm` | One arm of a node with arms, or one branch of a `parallel` / `race`. | the node, or the fork region | |
 | `loop` | A loop whose body holds a step. Not unrolled. | | `for-each`, `while`, `repeat` |
-| `parallel` | `Promise.all` / `allSettled`. | | `each` (a parallel map), `pool` (N workers) |
+| `parallel` | `Promise.all` / `allSettled`. Also a loop that starts steps without `await` and joins them later. | | `each` (a parallel map), `pool` (N workers) |
 | `race` | `Promise.race` / `any`. | | `each` |
 | `try` | The steps a compensation guards. | | |
 | `compensation` | A `catch` that holds steps. | its `try` region | `on-error`, `on-cancel` |
 | `scope` | A `CancellationScope`. | | `non-cancellable`, `cancellable`, `with-timeout` |
 | `handler` | The body of a signal or update handler that holds steps. | the handler id | `signal`, `update`, `query` |
-| `group` | The steps of one helper function, where it was called. | | |
+| `group` | The steps of one helper function, where it was called. | | `finally` (a `finally` block: runs on success and on failure, 1.1), `callback` (a callback handed to code the analyser cannot see into, 1.1) |
 
 Where regions are listed:
 
@@ -118,6 +121,8 @@ Where regions are listed:
 - A fork's arm regions are `children` of the `parallel` or `race` region.
 - A `compensation` region is listed in the same `children` list as its `try`, after the flow.
 - A `handler` region is reached from `handlers[].region`. It has no parent and is not in `body`.
+
+Every node is reachable from `start` by following edges, except nodes inside a `handler` or `compensation` region. A `compensation` whose catch does not rethrow has edges from its last steps to whatever follows the `try`. The test suite checks reachability on every fixture.
 
 Walking `body`, then for each node its `arms[].region`, then each region's `children`, then `handlers[].region`, visits every node exactly once. The test suite checks this.
 

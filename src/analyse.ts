@@ -26,8 +26,14 @@
  *     several steps is a `group` region named by the comment at the call or the function.
  *   - Signal and update handlers are listed beside the flow; a handler whose body holds
  *     steps gets its own `handler` region.
+ *     A helper's parameters stand for the call's arguments, so a callback, an activity proxy
+ *     or an object of functions handed in is followed where the helper calls it. A `return`
+ *     inside an inlined function leaves that function: the flow goes on after the call.
  *   - Anything that looks like a step but cannot be resolved statically (`acts[name]()`,
  *     an import that does not resolve) is an `unknown` node with a reason. Never a guess.
+ *     So is an awaited call that cannot be followed (a function passed in, a package
+ *     import, a class member): it may run steps and nothing proves it does not.
+ *   - Which exported functions are workflows: see docs/detection.md.
  *   - Labels: the call's `summary` option, else a ONE-line comment directly above the
  *     statement or trailing on its line (`// @step Label` works at any length), else
  *     derived from the identifier.

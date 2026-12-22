@@ -3,7 +3,7 @@
  * layout, documented in docs/ir.md and schema/ir.schema.json.
  */
 
-export const IR_VERSION = "1.0";
+export const IR_VERSION = "1.1";
 
 /** What a node is. A closed set; `subtype` is free and is where adapters put their own words. */
 export type NodeKind =
