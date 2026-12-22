@@ -40,7 +40,7 @@ grep -rn OWNER --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=launc
 
 - The field-test numbers are filled in, in `launch/` and in the README. `RELEASE_CHECK=1 npx tsx test/readme.ts` passes when no placeholder token is left.
 - README, section 3: the sentence "The action has been tested locally and has not yet run on GitHub." Leave it until step B5 has passed, then remove it.
-- README, "Not handled yet": check the list against `docs/field-test.md` when the re-test is in.
+- README, "Not handled yet": matches `docs/field-test.md` as of 2026-12-22.
 - `package.json` `description` and `keywords`: done, from the proposal in [07-agent-discoverability.md](07-agent-discoverability.md). They cannot change on npm without a new version.
 - `CHANGELOG.md` line 5: `Unreleased` becomes the date.
 
@@ -103,7 +103,7 @@ git log --oneline                                       # one commit
 ```
 
 Either way, set the identity for later commits: `git config user.name "Rhetra"; git config user.email "<email>"`.
-The local tags `field-baseline` and `field-after` mark the field test. Do not push them (the push below names what it pushes).
+The local tags `field-baseline`, `field-after` and `field-after-2` mark the field test. Do not push them (the push below names what it pushes).
 
 ### 2. Create the repo and push
 
