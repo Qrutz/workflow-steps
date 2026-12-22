@@ -56,13 +56,13 @@ export const TOOLS: Tool[] = [
   {
     name: "check",
     title: "Check committed diagrams",
-    description: "Check whether the workflow diagrams committed in a directory still match the code. It writes nothing. Use it after changing workflow code to see which diagram files need regenerating with `workflow-steps <paths> --out <dir>`. Returns pass or fail, the stale or missing files, and with strict the steps the analyser could not resolve.",
+    description: "Check whether the workflow diagrams committed in a directory still match the code. It writes and deletes nothing. Use it after changing workflow code to see which diagram files are stale. Returns pass or fail, then a JSON report: each file's status (unchanged, missing, changed, leftover), the command that regenerates them, and with strict the steps the analyser could not resolve.",
     inputSchema: {
       type: "object",
       properties: {
         paths: PATHS,
         out: { type: "string", description: "The directory that holds the committed diagrams, relative to cwd." },
-        format: { type: "string", enum: ["mermaid", "markdown", "json", "html"], description: "The format of the committed files. Default mermaid." },
+        format: { type: "string", enum: ["mermaid", "markdown", "json", "html"], description: "The format of the committed files: .mmd, .md, .json, or one index.html. Default mermaid." },
         strict: { type: "boolean", description: "Also fail when a workflow has steps the analyser could not resolve. Default false." },
         cwd: CWD,
         workflow: WORKFLOW,
@@ -77,16 +77,20 @@ export const TOOLS: Tool[] = [
   {
     name: "diff",
     title: "Diff workflow steps",
-    description: "List the workflow steps added, removed or changed between two versions. Give a git ref as base (and optionally head; default the working tree) with paths, or give before and after step-graph JSON files saved from analyse with format json. Returns a Markdown summary by default. It reads git and files and writes nothing.",
+    description: "Describe what changed in each workflow between two versions: steps added, removed, moved or changed, and which changes can break replay of running executions. Give a git ref as base (head defaults to the working tree), or before and after paths. Returns Markdown by default. It reads git objects and files and writes nothing; nothing is checked out.",
     inputSchema: {
       type: "object",
       properties: {
-        base: { type: "string", description: "Git ref of the old version, for example main or HEAD~1. Needs paths." },
-        head: { type: "string", description: "Git ref of the new version. Default: the working tree." },
-        paths: strings("With base: files or directories with workflow code, relative to cwd."),
-        before: { type: "string", description: "Instead of git: the old step graph, a JSON file. Needs after." },
-        after: { type: "string", description: "Instead of git: the new step graph, a JSON file. Needs before." },
-        format: { type: "string", enum: ["markdown", "text", "json", "mermaid"], description: "Default markdown." },
+        base: { type: "string", description: "Git commit, branch or tag of the old version, for example main or HEAD~1. cwd must be inside the repository." },
+        head: { type: "string", description: "Git ref of the new version. Default: the working tree, uncommitted edits included." },
+        mergeBase: { type: "boolean", description: "With base: compare from the common ancestor of base and head, as a pull request does." },
+        paths: strings("With base: files or directories to compare, relative to cwd. Default: the whole repository."),
+        before: { type: "string", description: "Instead of git: the old version, a file or directory of source, or a step-graph .json file. Needs after." },
+        after: { type: "string", description: "Instead of git: the new version, of the same kind as before." },
+        format: { type: "string", enum: ["markdown", "text", "json", "mermaid"], description: "markdown (default): sentences and a picture per workflow. text: sentences. json: the structured diff. mermaid: pictures only." },
+        workflow: WORKFLOW,
+        project: PROJECT,
+        config: CONFIG,
         cwd: CWD,
       },
       additionalProperties: false,
@@ -157,30 +161,37 @@ async function analyse(a: Args, cwd: string): Promise<ToolResult> {
   const format = (a.format as string | undefined) ?? "mermaid";
   const shown = format === "json" && !a.sites ? graph : await run(runAnalyse, [...sourceArgv(a), "--format", format], cwd);
   if (shown.code === EXIT.usage) return failed(shown);
-  return { content: text(summary(JSON.parse(graph.out) as StepsIR), capped(shown.out), stderr(shown)), isError: false };
+  let ir: StepsIR;
+  try { ir = JSON.parse(graph.out) as StepsIR; } catch { return failed(graph); }
+  return { content: text(summary(ir), capped(shown.out), stderr(shown)), isError: false };
 }
 
-/** Exported for the tests: the argv each tool hands to the CLI. */
-export const checkArgv = (a: Args) => [...sourceArgv(a), "--out", a.out as string, "--check", "--format", (a.format as string | undefined) ?? "mermaid", ...(a.strict ? ["--strict"] : [])];
+/** Exported for the tests: the argv each tool hands to the CLI. `--check` compares and writes nothing; `--json` makes stdout the report. */
+export const checkArgv = (a: Args) => [...sourceArgv(a), "--out", a.out as string, "--check", "--format", (a.format as string | undefined) ?? "mermaid", ...(a.strict ? ["--strict"] : []), "--json"];
 
 async function checkTool(a: Args, cwd: string): Promise<ToolResult> {
   const r = await run(runAnalyse, checkArgv(a), cwd);
   if (r.code === EXIT.usage) return failed(r);
   const verdict = r.code === EXIT.ok ? `Check passed: the files in ${a.out} match the code.`
-    : `Check failed: a file in ${a.out} is missing or stale${a.strict ? ", or a workflow has unknown steps" : ""}. Details below.`;
+    : `Check failed: a file in ${a.out} is missing, changed or left over${a.strict ? ", or a workflow has unknown steps" : ""}, or no workflow was found. The report follows.`;
   return { content: text(verdict, capped(r.out), stderr(r)), isError: false };
 }
 
 export function diffArgv(a: Args): string[] | string {
-  const format = ["--format", (a.format as string | undefined) ?? "markdown"];
+  const format = (a.format as string | undefined) ?? "markdown";
+  // The CLI trims Markdown to fit; ask it to fit under this server's cap.
+  const opts = ["--format", format, ...(format === "markdown" ? ["--max-length", String(MAX_OUTPUT)] : []),
+    ...flags("workflow", a.workflow), ...one("project", a.project), ...one("config", a.config)];
   if (a.before !== undefined || a.after !== undefined) {
-    if (a.base !== undefined || a.head !== undefined || a.paths !== undefined) return "give either before and after, or base with paths, not both";
+    if (a.base !== undefined || a.head !== undefined || a.mergeBase !== undefined || a.paths !== undefined) return "give either before and after, or base, not both";
     if (a.before === undefined || a.after === undefined) return "before and after go together";
-    return [a.before as string, a.after as string, ...format];
+    const [before, after] = [a.before as string, a.after as string];
+    // Two step graphs are positional arguments; source files or directories go with --before and --after.
+    const graphs = /\.json$/i.test(before) && /\.json$/i.test(after);
+    return [...(graphs ? [before, after] : ["--before", before, "--after", after]), ...opts];
   }
-  if (a.base === undefined) return a.head !== undefined ? "head needs base" : "give base with paths, or before and after";
-  if (!(a.paths as string[] | undefined)?.length) return "base needs paths: the files or directories with workflow code";
-  return ["--base", a.base as string, ...one("head", a.head), ...format, ...(a.paths as string[])];
+  if (a.base === undefined) return a.head !== undefined || a.mergeBase !== undefined ? "head and mergeBase need base" : "give base (a git ref), or before and after";
+  return ["--base", a.base as string, ...one("head", a.head), ...(a.mergeBase ? ["--merge-base"] : []), ...opts, ...((a.paths as string[] | undefined) ?? [])];
 }
 
 async function diff(a: Args, cwd: string): Promise<ToolResult> {
