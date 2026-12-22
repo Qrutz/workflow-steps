@@ -71,12 +71,12 @@ export function findEntries(paths: string[], cwd = process.cwd()): string[] {
 const IMPORT = /\b(?:from|import|require)\s*\(?\s*["']([^"'\n]+)["']/g;
 
 /**
- * The modules that mark a file as Temporal code: every `@temporalio/*` package, plus the
- * wrapper modules a config names. Undefined when a config rule can match a call from any
- * module; then every file has to be analysed.
+ * The modules a step can come from: `@temporalio/workflow`, plus the modules a config names.
+ * Undefined when a config rule can match a call from any module; then every file has to be
+ * analysed.
  */
 export function temporalModules(config?: StepsConfig): string[] | undefined {
-  const modules = ["@temporalio", ...(config?.temporalModules ?? [])];
+  const modules = ["@temporalio/workflow", ...(config?.temporalModules ?? [])];
   for (const rule of config?.rules ?? []) {
     if (typeof rule.match === "function" || !rule.match.import) return undefined;
     modules.push(...[rule.match.import].flat());

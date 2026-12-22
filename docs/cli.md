@@ -61,7 +61,7 @@ A file given by name is always analysed. A directory is walked, and these are sk
 - symlinked directories,
 - files that are not `.ts`, `.tsx`, `.mts` or `.cts`, declaration files, and `*.test.ts` / `*.spec.ts`.
 
-Of the files left, only those that import from an `@temporalio/*` package (or from a module your config names), directly or through relative imports, are analysed. This is a text scan, so pointing the tool at a repository root is fine: `npx workflow-steps .` reads every file once and parses only the Temporal ones. When a config has a rule that can match a call from any module (a `callee` rule, or a `name` rule without `import`), every file is analysed.
+Of the files left, only those that import `@temporalio/workflow` (or a module your config names), directly or through relative imports, are analysed. Steps only come from those modules, so nothing is lost. This is a text scan, so pointing the tool at a repository root is fine: `npx workflow-steps .` reads every file once and parses only the Temporal ones. When a config has a rule that can match a call from any module (a `callee` rule, or a `name` rule without `import`), every file is analysed.
 
 When no workflow is found, stdout is empty (or an IR with `"workflows": []`), stderr says what counts as a workflow and where to point the tool, and the exit code is 0. With `--check` or `--strict` it is 1.
 

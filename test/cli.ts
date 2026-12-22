@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { analyseSource, GENERATOR, toJSON, parseDuration } from "../src/index.js";
-import { analyseFiles, checkOutputs, findEntries, isGenerated, outputFiles, toHtml, writeOutputs } from "../src/node.js";
+import { analyseFiles, checkOutputs, findEntries, isGenerated, outputFiles, temporalModules, toHtml, writeOutputs } from "../src/node.js";
 import type { StepsIR } from "../src/index.js";
 import { check, done, section } from "./harness.js";
 
@@ -189,6 +189,11 @@ section("finding files");
   check("a walk skips dependencies, build output, tests and declarations", found.join() === "src/api/server.ts,src/shared/ship.ts,src/workflows/order.ts,src/workflows/via-helper.ts", found);
   const names = analyseFiles({ paths: [root], cwd: root }).workflows.map((w) => w.name);
   check("a repo root finds workflows, through helpers, and skips files that never reach Temporal", names.join() === "order,viaHelper", names);
+  put("src/workflows/acme.ts", `import { actions } from "@acme/workflow";\nexport async function acme() { await actions.reserve(1); }\n`);
+  const acmeRules = { rules: [{ match: { import: "@acme/workflow", name: "actions.*" }, kind: "activity" as const }] };
+  check("a config's modules count as Temporal code", analyseFiles({ paths: ["src"], cwd: root, config: acmeRules }).workflows.some((w) => w.name === "acme")
+    && !analyseFiles({ paths: ["src"], cwd: root }).workflows.some((w) => w.name === "acme"));
+  check("a rule that matches any module turns the filter off", temporalModules({ rules: [{ match: { callee: "humanApproval" }, kind: "wait" }] }) === undefined && temporalModules(acmeRules)?.includes("@acme/workflow") === true);
   check("a file given by name is always analysed; in a walk, one that never reaches Temporal is not", analyseFiles({ paths: ["src/api/server.ts"], cwd: root, workflows: ["handler"] }).workflows.length === 1
     && analyseFiles({ paths: ["src"], cwd: root, workflows: ["handler"] }).workflows.length === 0);
 }

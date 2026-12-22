@@ -124,7 +124,7 @@ function noWorkflowsHint(paths: string[], cwd: string): string {
   if (files === 0) return `no TypeScript files found in ${where}. Dependencies, build output, tests and hidden directories are skipped.\n`;
   return `no workflows found in ${count(files, "TypeScript file")} in ${where}.
 A workflow is an exported async function that calls Temporal's workflow API: activities from proxyActivities, executeChild, sleep or condition.
-In a directory, files that import nothing from @temporalio (directly or through a relative import) are skipped.
+In a directory, files that never import @temporalio/workflow (directly or through a relative import) are skipped.
 Point the tool at your workflow code, for example: npx workflow-steps src/workflows
 `;
 }
