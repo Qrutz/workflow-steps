@@ -81,7 +81,7 @@
     "test:update": "tsx test/run.ts --update",
     "smoke": "sh scripts/smoke.sh",
     "readme:render": "tsx scripts/render-readme.ts",
-    "prepack": "npm run build",
+    "prepare": "npm run build",
     "cli": "tsx src/cli.ts"
   },
   "dependencies": {

@@ -133,7 +133,7 @@ The two plain versions are at the top of this page. On other CI systems the CLI 
 
 ## What has been tested, and what has not
 
-The action has not run on GitHub. Nothing in this repository has been pushed.
+The action has run on GitHub once, on a pull request in this repository, on an `ubuntu-latest` runner with `mode: both`. It posted the comment, updated the same comment on a second push, wrote the job summary, and the check step failed the job on a stale diagram.
 
 Tested here, by `test/diff.ts`, which takes the `run:` scripts out of `action.yml` and runs them with bash against a local repository with two branches, a shallow clone of it, and a fake `gh` on the `PATH`:
 
@@ -149,8 +149,8 @@ Tested here, by `test/diff.ts`, which takes the `run:` scripts out of `action.ym
 
 Not tested:
 
-- Anything that needs GitHub: that the composite action loads, that `if:` on the steps reads `inputs.mode` as written, the real `gh api` calls and their pagination, the real shape of the comment list, the read-only token on forks, how the comment and the Mermaid blocks render in a pull request.
+- On GitHub: a pull request from a fork (the read-only token), comment lists long enough to need pagination, and a run with `version` set.
 - `npx workflow-steps@<version>`: the package is not on npm yet.
-- Windows and macOS runners. The scripts are bash and were run on macOS only.
+- Windows and macOS runners. The scripts are bash. They were run on macOS locally and on Linux on GitHub.
 
 The Mermaid output was parsed and rendered with Mermaid 12.4 (mermaid-cli 12.2) locally, on a light and a dark background. GitHub's renderer is close to that and not identical.

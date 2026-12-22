@@ -200,7 +200,7 @@ jobs:
           paths: src/workflows
 ```
 
-The action has been tested locally and has not yet run on GitHub. Details, forks, permissions and other CI systems: [docs/ci.md](docs/ci.md). Ready files: [examples/github](examples/github).
+Details, forks, permissions and other CI systems: [docs/ci.md](docs/ci.md). Ready files: [examples/github](examples/github).
 
 <br clear="right">
 
