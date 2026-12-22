@@ -239,9 +239,9 @@
         {
           "id": "exportDataset/try#1/loop#1/timer#1",
           "kind": "timer",
-          "label": "Wait a while",
+          "label": "Wait, time computed",
           "labelSource": "derived",
-          "detail": "durable timer",
+          "detail": "durable timer · seconds * 1000",
           "region": "exportDataset/try#1/loop#1",
           "loc": {
             "file": "polling.ts",

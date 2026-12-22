@@ -867,7 +867,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const ms = msOf(e, scope);
       return ms !== null ? durationText(ms) : null;
     }
-    if (ts.isCallExpression(e)) {
+    // `Math.min(x, "1 hour")` is at most an hour. Any other call is a computation.
+    if (ts.isCallExpression(e) && text(e.expression) === "Math.min") {
       for (const a of e.arguments) { const d = durationOf(a, scope, depth + 1); if (d) return `up to ${d.replace(/^up to /, "")}`; }
     }
     return null;
@@ -912,7 +913,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const s = nameOf(subject, scope);
     const us = unwrapExpr(subject);
     const isLen = ts.isPropertyAccessExpression(us) && (us.name.text === "length" || us.name.text === "size");
-    const v = value ? valueOf(value, scope) : "";
+    let v = value ? valueOf(value, scope) : "";
+    // `id === active?.id`: both sides read "id"; the right one says whose.
+    const uv = value ? unwrapExpr(value) : undefined;
+    if (uv && v === s && ts.isPropertyAccessExpression(uv)) v = `${nameOf(uv.expression, scope)} ${v}`;
     const emptyish = value && (["\"\"", "''", "null", "undefined"].includes(text(value)));
     if (op === "exists") return neg ? `no ${s}` : `${s} set`;
     if (emptyish && (op === "neq" || op === "eq")) return (op === "neq") !== neg ? `${s} set` : `no ${s}`;
@@ -951,6 +955,16 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         return `${nameOf(c.expression, scope)} ${neg ? "lacks" : "has"} ${nameOf(e.arguments[0], scope)}`;
       }
       if (ts.isIdentifier(c)) return neg ? `not ${words(c.text)}` : words(c.text);
+      if (ts.isPropertyAccessExpression(c)) {
+        const m = c.name.text;
+        const a0 = e.arguments[0];
+        if ((m === "startsWith" || m === "endsWith") && a0) return `${nameOf(c.expression, scope)} ${neg ? "does not " : ""}${m === "startsWith" ? "start" : "end"}${neg ? "" : "s"} with ${valueOf(a0, scope)}`;
+        if (m === "every" || m === "some") return `${neg ? "not " : ""}${m === "every" ? "all" : "any"} ${nameOf(c.expression, scope)} match`;
+        if (m === "isArray" && a0) return `${nameOf(a0, scope)} ${neg ? "is not" : "is"} a list`;
+        // `x.isReady()`, `timer.hasFired()`: the method is the question.
+        const w = words(m);
+        if (/^(is|has|have|can|should|are|was|were|did|does) /.test(w)) return neg ? (/^is /.test(w) ? w.replace(/^is /, "not ") : `not ${w}`) : w;
+      }
     }
     const s = nameOf(e, scope);
     if (s === "history long") return neg ? "history short" : s;
@@ -1020,18 +1034,26 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
     return null;
   }
+  /** Where a trailing comment on the statement's first line starts, by the scanner: a `//` inside a string is not a comment. */
   function firstLineEnd(st: ts.Node): number {
     const start = st.getStart();
     const full = st.getSourceFile().getFullText();
     const nl = full.indexOf("\n", start);
     const lineEnd = nl < 0 ? full.length : nl;
-    // Position just before a trailing `//` on that line, so the scanner finds it.
-    const slash = full.slice(start, lineEnd).indexOf("//");
-    if (slash < 0) return lineEnd;
-    let p = start + slash;
-    while (p > start && /\s/.test(full[p - 1]!)) p--;
-    return p;
+    if (full.slice(start, lineEnd).indexOf("//") < 0) return lineEnd;
+    const sc = ts.createScanner(ts.ScriptTarget.Latest, false, st.getSourceFile().languageVariant, full.slice(start, lineEnd));
+    let last = start;
+    for (let k = sc.scan(); k !== ts.SyntaxKind.EndOfFileToken; k = sc.scan()) {
+      if (k === ts.SyntaxKind.SingleLineCommentTrivia) return last;
+      if (k !== ts.SyntaxKind.WhitespaceTrivia && k !== ts.SyntaxKind.MultiLineCommentTrivia) last = start + sc.getTokenEnd();
+    }
+    return lineEnd;
   }
+  /**
+   * A comment as a step label, when it reads like one. `@step Label` always does. Otherwise
+   * it has to be short and name the step: notes to the next developer (a sentence, a caveat,
+   * code, a TODO, a lint directive) are not labels.
+   */
   function cleanComment(raw: string): string | null {
     if (raw.startsWith("/*")) {
       if (/\n/.test(raw)) return null;
@@ -1040,8 +1062,13 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const s = raw.trim();
     const step = /^@step\s+(.+)$/.exec(s);
     if (step) return step[1]!.trim();
-    if (!s || /[─━]|={3,}/.test(s) || s.length > 60) return null;
-    if (/^(eslint|@ts-|prettier|TODO|FIXME|NOTE\b|istanbul|c8|biome)/i.test(s)) return null;
+    // A capitalised phrase is written as a title; a lower-case one is a label only when it is a few words.
+    if (!s || /[─━]|={3,}/.test(s) || s.length > 60 || (/^[^A-Z]/.test(s) && s.split(/\s+/).length > 6)) return null;
+    if (/^(eslint|@ts-|ts-|prettier|TODO|FIXME|HACK|XXX|NOTE\b|NB\b|istanbul|c8|biome|v8|deno-|@|#)/i.test(s)) return null;
+    // Code, or prose about code.
+    if (/[`(){}\[\];=<>]|=>|https?:|\w\.\w|\w\(/.test(s) || /[.!?]\s+\S/.test(s) || /[,:]$/.test(s)) return null;
+    // A remark, not a name: it opens the way a sentence about the code does.
+    if (/^(this|that|these|those|it|its|it's|we|i|you|they|there|here|if|when|while|because|since|so|but|and|or|also|then|otherwise|else|must|should|shouldn't|can|can't|cannot|could|would|may|might|will|won't|don't|do not|does|doesn't|never|always|only|just|see|e\.g|i\.e|in case|for now|no need|not|make sure|ensure that|assume|assumes|returns?|temporary|workaround|same as|unless|until|why|how|what)\b/i.test(s)) return null;
     return s.replace(/\.$/, "");
   }
 
@@ -1189,9 +1216,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     switch (info.name) {
       case "sleep": {
         const summary = summaryOf(a[1], scope);
-        const d = durationOf(a[0], scope) ?? "a while";
+        const d = durationOf(a[0], scope);
         const ms = msOf(a[0], scope);
-        return step("timer", "timer", summary ?? `Wait ${d.replace(/^up to /, "")}`, "durable timer", {
+        // A length worked out at run time is said to be so, never shown as a number.
+        return step("timer", "timer", summary ?? (d ? `Wait ${d.replace(/^up to /, "")}` : "Wait, time computed"), d ? "durable timer" : `durable timer · ${a[0] ? clip(text(a[0]), 40) : "no duration"}`, {
           callee: "sleep", ...(ms !== null ? { durationMs: ms } : {}), ...(summary ? { summary, labelSource: "summary" as const, explicit: true } : {}),
         });
       }
@@ -1199,7 +1227,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const pred = a[0];
         if (!pred) return null;
         const pc = chainOf(pred, scope);
-        if (isT(pc, "allHandlersFinished")) return { t: "quiet" };
+        // `condition(allHandlersFinished)`: the drain before the run ends or continues as new.
+        if (isT(pc, "allHandlersFinished") || isT(chainOf(predicateBody(pred, scope), scope), "allHandlersFinished")) {
+          return step("wait", "wait", "Wait until all handlers finished", "signal and update handlers still running", { subtype: "handlers", callee: "condition:handlers" });
+        }
         const msgs = messagesRead(pred, ctx);
         const timeout = a[1] ? durationOf(a[1], scope) ?? "a timeout" : null;
         const ms = a[1] ? msOf(a[1], scope) : null;
@@ -1227,10 +1258,17 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const isStatic = a[0] ? staticString(a[0], scope) !== null || ts.isIdentifier(unwrapExpr(a[0])) : false;
         const exp = wt ? wt.split(".").pop() ?? wt : "child workflow";
         const summary = summaryOf(a[1], scope);
-        return step("child", wt && isStatic ? `child:${wt}` : "child", summary ?? `${fn === "startChild" ? "Start" : "Run"} ${words(exp)}`, `child workflow ${clip(wt ?? "chosen at run time", 60)}`, {
+        return step("child", wt && isStatic ? `child:${wt}` : "child", summary ?? `${fn === "startChild" ? "Start" : "Run"} ${words(exp).replace(fn === "startChild" ? /^start (?=\S)/ : /^run (?=\S)/, "")}`, `child workflow ${clip(wt ?? "chosen at run time", 60)}`, {
           subtype: fn === "startChild" ? "start" : "execute", callee: fn, ...(wt && isStatic ? { name: wt } : {}),
           ...(summary ? { summary, labelSource: "summary" as const, explicit: true } : {}),
         });
+      }
+      case "setTimeout": {
+        // Inside the workflow sandbox the SDK makes `setTimeout` a durable timer.
+        if (info.module !== null || !ctx.wf.honest) return null;
+        const d = durationOf(a[1], scope);
+        const ms = msOf(a[1], scope);
+        return { t: "step", skipArgs: true, draft: { kind: "timer", key: "timer", label: d ? `Wait ${d.replace(/^up to /, "")}` : "Wait, time computed", labelSource: "derived", detail: "durable timer · setTimeout", callee: "setTimeout", ...(ms !== null && d ? { durationMs: ms } : {}) } };
       }
       case "continueAsNew":
       case "makeContinueAsNewFunc.()":
@@ -1253,6 +1291,25 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       case "startChild.result":
         return step("wait", "wait", "Wait for child", "child workflow result", { subtype: "child-result", callee: "result" });
     }
+    // Nexus: `createNexusServiceClient({ service, endpoint }).executeOperation(op, ..)`.
+    if (/^createNexus(Service)?Client\./.test(info.name)) {
+      const m = info.path[1];
+      const client = info.chain[0]?.args?.[0];
+      const ep = client ? prop(client, "endpoint") : undefined;
+      const endpoint = ep ? staticString(ep, scope) : null;
+      const opArg = info.chain[1]?.args?.[0] ?? a[0];
+      const op = opArg ? staticString(opArg, scope) ?? (ts.isPropertyAccessExpression(unwrapExpr(opArg)) ? (unwrapExpr(opArg) as ts.PropertyAccessExpression).name.text : null) : null;
+      const where = [op ?? "operation chosen at run time", endpoint ? `endpoint ${endpoint}` : null].filter(Boolean).join(" · ");
+      const summary = summaryOf(a[2], scope);
+      if (info.path.length === 2 && (m === "executeOperation" || m === "startOperation")) {
+        return step("activity", op ? `nexus:${op}` : "nexus", summary ?? `${m === "startOperation" ? "Start " : ""}${op ? (m === "startOperation" ? words(op) : cap(words(op))) : "Nexus operation"}`, `nexus operation · ${where}`, {
+          subtype: m === "startOperation" ? "nexus-start" : "nexus", callee: `nexus:${m}`, ...(op ? { name: op } : {}), ...(summary ? { summary, labelSource: "summary" as const, explicit: true } : {}),
+        });
+      }
+      if (info.path.length === 3 && m === "startOperation" && info.path[2] === "result") {
+        return step("wait", "wait", `Wait for ${op ? words(op) : "the operation"}`, "nexus operation result", { subtype: "nexus-result", callee: "nexus:result" });
+      }
+    }
     if (info.path.length === 1 && TEMPORAL_QUIET.has(info.name)) return { t: "quiet" };
     if (info.path[0] === "log" && info.path.length === 2) return { t: "quiet" };
     return null;
@@ -1266,6 +1323,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       name = c && c.root.t === "message" ? c.root.m.name : staticString(def, ctx.scope);
     }
     const shown = name ?? (def && ts.isIdentifier(def) ? def.text : "a signal");
+    // The name is a run-time value: the signal is real, which one is not known.
+    if (!name && def && !(chainOf(def, ctx.scope)?.root.t === "message")) {
+      return step("unknown", "unknown", "Signal chosen at run time", clip(`signal named by ${text(def)} → ${to}`, 90), { unknown: { code: "computed-name", message: "the signal name is computed at run time" }, callee: "signal[]" });
+    }
     return step("signal", name ? `signal:${name}` : "signal", `Signal ${words(shown)}`, `signal ${shown} → ${to}`, { subtype: "signal", callee: "signal", ...(name ? { name } : {}) });
   }
 
@@ -1544,6 +1605,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     // `new Tool({ execute: async () => {..} })`: callbacks handed to a constructor.
     if (ts.isNewExpression(e)) {
       const out: Item[] = [];
+      // `new Promise((resolve) => setTimeout(resolve, ms))`: the executor runs at once.
+      if (ts.isIdentifier(e.expression) && e.expression.text === "Promise" && e.arguments?.[0]) return callbackSeq(e.arguments[0], ctx)?.items ?? [];
       for (const a of e.arguments ?? []) { out.push(...walkExpr(a, anchor, ctx)); out.push(...handedOver(a, anchor, ctx)); }
       return out;
     }
@@ -2523,13 +2586,16 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const seen = new Set<string>();
     const connect = (from: Port[], to: Port[], kind: Edge["kind"] = "flow") => {
       for (const f of from) for (const t of to) {
+        if (f.node.startsWith(LANE)) { lanes[Number(f.node.slice(LANE.length))]!.after.push(t); continue; }
         const id = `${f.node}->${t.node}${f.arm ? `:${f.arm}` : ""}`;
         if (seen.has(id)) continue;
         seen.add(id);
         edges.push({ id, from: f.node, to: t.node, ...(f.arm ? { arm: f.arm } : {}), ...(f.label ? { label: f.label } : {}), kind });
       }
     };
-    const lanes: Array<{ c: RDraft; body: Seq; parent?: string; of: string }> = [];
+    /** `after`: what follows the try, for a catch that carries on instead of rethrowing. */
+    const lanes: Array<{ c: RDraft; body: Seq; parent?: string; of: string; after: Port[] }> = [];
+    const LANE = "\u0000lane";
     /** Where named steps are counted: the workflow, or the handler being laid out. */
     let named = name;
     const childrenOf = (parent?: string): string[] => parent ? regions.find((r) => r.id === parent)!.children : body;
@@ -2629,8 +2695,9 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const id = take(`${parent ?? name}/try`);
       addRegion(it.c, id, parent, true);
       const b = laySeq(it.body, id);
-      lanes.push({ c: it.lane.c, body: it.lane.body, ...(parent ? { parent } : {}), of: id });
-      return b;
+      lanes.push({ c: it.lane.c, body: it.lane.body, ...(parent ? { parent } : {}), of: id, after: [] });
+      // A catch that does not rethrow hands on to whatever follows the try: a stand-in port, wired when the lane is laid.
+      return it.lane.body.ends ? b : { ...b, exits: [...b.exits, { node: `${LANE}${lanes.length - 1}` }] };
     }
 
     function laySeq(s: Seq, parent?: string): Box {
@@ -2666,7 +2733,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const lane = lanes[i]!;
       const id = take(`${lane.parent ?? name}/compensation`);
       addRegion({ ...lane.c, of: lane.of }, id, lane.parent, true);
-      laySeq(lane.body, id);
+      connect(laySeq(lane.body, id).exits, lane.after);
     }
     // Handlers: listed beside the flow; a body that holds steps is its own region.
     const outHandlers: Handler[] = [];
@@ -2687,7 +2754,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
           const lane = lanes[i]!;
           const lid = take(`${lane.parent ?? rid}/compensation`);
           addRegion({ ...lane.c, of: lane.of }, lid, lane.parent ?? rid, true);
-          laySeq(lane.body, lid);
+          connect(laySeq(lane.body, lid).exits, lane.after);
         }
         named = name;
         entry.region = rid;

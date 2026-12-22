@@ -31,8 +31,11 @@ const { charge, refund, ship, notify, audit } = proxyActivities<typeof activitie
 const acts = proxyActivities<typeof activities>({ startToCloseTimeout: "1 minute" });`;
 
 /** One workflow function `main` written against plain Temporal. */
+const inlineOrphans: string[] = [];
 function ir(body: string, prelude = "", files: Record<string, string> = {}, config?: StepsConfig): StepsIR {
-  return analyseSource(`${PRELUDE}\n${prelude}\nexport async function main(input: any) {\n${body}\n}`, { files, ...(config ? { config } : {}) });
+  const out = analyseSource(`${PRELUDE}\n${prelude}\nexport async function main(input: any) {\n${body}\n}`, { files, ...(config ? { config } : {}) });
+  for (const w of out.workflows) for (const id of orphans(w)) inlineOrphans.push(`${id} in: ${body.slice(0, 80)}`);
+  return out;
 }
 function one(body: string, prelude = "", files: Record<string, string> = {}): Workflow {
   return ir(body, prelude, files).workflows[0]!;
@@ -134,7 +137,7 @@ section("timers and waits");
   const t = one(`await sleep("2 days"); await sleep(30_000); await sleep(WINDOW); await sleep(input.ms); await sleep("1h", { summary: "Cool off" });`, `const WINDOW = "45 minutes";`);
   check("sleep says how long", labels(t).slice(0, 3).join("|") === "Wait 2 days|Wait 30 s|Wait 45 minutes", labels(t));
   check("a static duration is recorded in milliseconds", steps(t)[0]?.durationMs === 172_800_000 && steps(t)[2]?.durationMs === 2_700_000, steps(t).map((n) => n.durationMs));
-  check("a computed duration is not guessed", steps(t)[3]?.durationMs === undefined && steps(t)[3]?.label === "Wait a while", steps(t)[3]);
+  check("a computed duration is not guessed", steps(t)[3]?.durationMs === undefined && steps(t)[3]?.label === "Wait, time computed", steps(t)[3]);
   check("a timer's summary is its label", steps(t)[4]?.label === "Cool off" && steps(t)[4]?.summary === "Cool off", steps(t)[4]);
 
   const w = one(`let decision: string | null = null; setHandler(decide, (d) => { decision = d; });\n  const answered = await condition(() => decision !== null, "3 days");\n  if (!answered) { await notify("late"); }`, `const decide = defineSignal<[string]>("decide");`);
@@ -151,7 +154,7 @@ section("timers and waits");
   check("a wait without a timeout has one way out", plain.nodes.find((n) => n.kind === "wait")?.arms === undefined, plain.nodes.find((n) => n.kind === "wait"));
 
   const hk = one(`await charge(1); await condition(allHandlersFinished);`);
-  check("waiting for handlers to finish is housekeeping, not a step", steps(hk).length === 1, labels(hk));
+  check("waiting for handlers to finish is a wait, written by reference or as an arrow", labels(hk).join() === "Charge,Wait until all handlers finished" && labels(one(`await condition(() => allHandlersFinished());`)).join() === "Wait until all handlers finished", labels(hk));
 
   const tr = one(`const paid = new Trigger<void>(); setHandler(go, () => paid.resolve());\n  await paid;\n  await Promise.race([paid, sleep("1 day")]);`, `const go = defineSignal("go");`);
   check("awaiting a Trigger is a wait", steps(tr)[0]?.kind === "wait" && steps(tr)[0]?.subtype === "trigger" && steps(tr)[0]?.label === "Wait for paid", steps(tr)[0]);
@@ -513,7 +516,7 @@ const schema = JSON.parse(readFileSync(join(pkg, "schema/ir.schema.json"), "utf8
   check("no golden file is left over from a workflow that is gone", extra.length === 0, extra);
   check("every Mermaid diagram passes the structural lint", fixtureIR.workflows.every((w) => lintMermaid(toMermaid(w)).length === 0 && lintMermaid(toMermaid(w, { direction: "LR", details: true })).length === 0));
   check("several workflows fit in one diagram, one subgraph each", lintMermaid(toMermaid(fixtureIR)).length === 0 && (toMermaid(fixtureIR).match(/^  subgraph w\d+_wf\[/gm) ?? []).length === fixtureIR.workflows.length, lintMermaid(toMermaid(fixtureIR)));
-  const tricky = toMermaid(ir(`// Say "hi" <b>now</b> | 50% & more #1 \`x\`\n await charge(1); if (input.a < 3 && input.b !== "x|y") { await ship(1); }`));
+  const tricky = toMermaid(ir(`// @step Say "hi" <b>now</b> | 50% & more #1 \`x\`\n await charge(1); if (input.a < 3 && input.b !== "x|y") { await ship(1); }`));
   check("quotes, pipes, angle brackets, ampersands and backticks in labels are escaped", lintMermaid(tricky).length === 0 && /#quot;hi#quot;/.test(tricky) && !/<b>/.test(tricky), [tricky, lintMermaid(tricky)]);
 
   // What the fixtures are there to show.
@@ -697,6 +700,194 @@ section("overlay: a history mapped onto the graph, never guessed");
   let threw = "";
   try { overlay(fixtureIR, [ev("WorkflowExecutionStarted", { workflowType: { name: "nope" } })]); } catch (e) { threw = String(e); }
   check("a history for a workflow the graph does not hold is an error, not a guess", /no workflow "nope"/.test(threw), threw);
+}
+
+
+// ─── Field cases: constructs found in real public code ──────────────────────────
+
+/** Every node is reachable from the start, or sits in a handler or a compensation lane. Returns the ones that are not. */
+function orphans(w: Workflow): string[] {
+  const next = new Map<string, string[]>();
+  for (const e of w.edges) next.set(e.from, [...(next.get(e.from) ?? []), e.to]);
+  const seen = new Set<string>([w.nodes[0]!.id]);
+  for (const q = [w.nodes[0]!.id]; q.length > 0;) for (const t of next.get(q.pop()!) ?? []) if (!seen.has(t)) { seen.add(t); q.push(t); }
+  const regions = new Map(w.regions.map((r) => [r.id, r]));
+  const aside = (id: string | undefined): boolean => {
+    for (let r = id ? regions.get(id) : undefined; r; r = r.parent ? regions.get(r.parent) : r.of && r.kind === "arm" ? regions.get(w.nodes.find((n) => n.id === r!.of)?.region ?? "") ?? regions.get(r.of) : undefined) {
+      if (r.kind === "handler" || r.kind === "compensation") return true;
+    }
+    return false;
+  };
+  return w.nodes.filter((n) => !seen.has(n.id) && !aside(n.region) && !/\/handler:[^/]+\/steps/.test(n.id) && !/\/compensation#\d+/.test(n.id)).map((n) => n.id);
+}
+
+section("field: what real code does");
+{
+  const dir = join(here, "fixtures/field");
+  const fld = (...paths: string[]): StepsIR => analyseFiles({ paths: paths.map((p) => join(dir, p)), root: dir, cwd: dir });
+  const wf = (i: StepsIR, name: string): Workflow => i.workflows.find((w) => w.name === name) ?? { name, loc: { file: "", line: 0, endLine: 0 }, body: [], nodes: [], regions: [], edges: [], handlers: [] };
+  const names = (i: StepsIR) => i.workflows.map((w) => w.name).join();
+  const mm = (i: StepsIR, name: string) => toMermaid(wf(i, name));
+  const unknowns = (w: Workflow) => w.nodes.filter((n) => n.kind === "unknown");
+  const edge = (w: Workflow, from: string, to: string) => w.edges.some((e) => w.nodes.find((n) => n.id === e.from)?.label === from && w.nodes.find((n) => n.id === e.to)?.label === to);
+
+  // Callbacks and injected activities
+  let i = fld("b-34-retry-wrapper-drops-wrapped-activity.ts");
+  check("b-34 a callback passed to a retry helper is drawn where the helper calls it", labels(wf(i, "suggestionsWorkflow")).join() === "Suggest docs,Wait, time computed" || labels(wf(i, "suggestionsWorkflow")).includes("Suggest docs"), labels(wf(i, "suggestionsWorkflow")));
+  i = fld("b-62-step-via-function-parameter.ts");
+  check("b-62 an activity and a thunk handed to a helper are both followed", labels(wf(i, "runPlan")).join() === "Plan,Renew lease,Run step", labels(wf(i, "runPlan")));
+  i = fld("b-30-activities-injected-into-helper.ts");
+  check("b-30 a proxy and a callback injected into a helper", names(i) === "childWorkflow,parentWorkflow" && kinds(wf(i, "parentWorkflow")).join() === "activity,child,activity", [names(i), kinds(wf(i, "parentWorkflow"))]);
+  i = fld("b-43-steps-in-callbacks-passed-to-helpers.ts");
+  check("b-43 thunks run by a pool helper, and a signal sent from a callback", labels(wf(i, "fanOut")).join() === "Split,Run branch,Join" && region(wf(i, "fanOut"), "parallel").length === 1 && labels(wf(i, "parent")).includes("Signal cancel"), [labels(wf(i, "fanOut")), labels(wf(i, "parent"))]);
+  i = fld("c-1-thunk-to-local-helper.ts");
+  check("c-1 a thunk to a helper declared inside the workflow", labels(wf(i, "thunkWorkflow")).join() === "Prepare,Charge,Notify", labels(wf(i, "thunkWorkflow")));
+  i = fld("c-15-step-in-thunk-to-imported-helper.ts");
+  check("c-15 sleep and a check thunk passed in an options object", kinds(wf(i, "retryThunkWorkflow")).filter((k) => k !== "decision").join() === "activity,timer,activity", labels(wf(i, "retryThunkWorkflow")));
+  i = fld("c-21-activities-injected-as-parameter.ts");
+  check("c-21 activities passed as an object of functions", labels(wf(i, "agentWorkflow")).filter((l) => /llm|message|subagent/i.test(l)).length === 3, labels(wf(i, "agentWorkflow")));
+  i = fld("c-4-thunk-pool.ts");
+  check("c-4 a list of thunks run by a limiter", labels(wf(i, "poolWorkflow")).join() === "Start,Analyse,Finish", labels(wf(i, "poolWorkflow")));
+  i = fld("b-66-non-async-workflow-function.ts");
+  check("b-66 workflows that are not async, through a wrapper that takes the work", names(i).includes("acquireWorkflow") && names(i).includes("reconcileWorkflow") && labels(wf(i, "acquireWorkflow")).includes("Observe"), [names(i), labels(wf(i, "acquireWorkflow"))]);
+  check("b-66 the wrapper on its own says its callback is not known", !wf(i, "recoverable").nodes.length || unknowns(wf(i, "recoverable")).length === 1, names(i));
+  i = fld("b-68-catch-steps-drawn-on-main-line.ts");
+  check("b-68 a function received by the workflow itself is unknown, and the catch is an error arm", unknowns(wf(i, "wf"))[0]?.unknown?.code === "opaque-call" && arms(wf(i, "wf").nodes.find((n) => n.kind === "unknown")) === "ok/on error", wf(i, "wf").nodes);
+
+  // Proxies and factories
+  i = fld("b-29-proxy-factory-activity-dropped.ts");
+  check("b-29 a proxy built by a factory function", labels(wf(i, "gradeViaFactory")).join() === "Grade,Finish", labels(wf(i, "gradeViaFactory")));
+  i = fld("c-3-proxy-factory.ts");
+  check("c-3 proxies from factories, one chosen by a ternary", labels(wf(i, "factoryWorkflow")).join() === "Init,Scan,Report", labels(wf(i, "factoryWorkflow")));
+  i = fld("b-31-conditional-proxy-dropped.ts");
+  check("b-31 one of two proxies chosen inline", labels(wf(i, "explainWorkflow")).join() === "Explain", names(i));
+  i = fld("b-20-helper-returned-activity-dropped.ts");
+  check("b-20 an activity picked by name inside a helper is unknown, not dropped", unknowns(wf(i, "runSteps"))[0]?.unknown?.code === "computed-name" && labels(wf(i, "runSteps")).includes("Finish"), labels(wf(i, "runSteps")));
+  i = fld("b-21-computed-destructure-invented-name.ts");
+  check("b-21 a computed destructure never invents an activity name", unknowns(wf(i, "runOne")).length === 1 && !wf(i, "runOne").nodes.some((n) => n.name === "act"), wf(i, "runOne").nodes);
+  i = fld("b-32-object-method-workflow-dropped.ts");
+  check("b-32 steps in an object literal of functions", labels(wf(i, "shardWorkflow")).join() === "Start shard,Finish shard", labels(wf(i, "shardWorkflow")));
+  i = fld("c-22-wake-helper-object.ts");
+  check("c-22 a handler name passed as a literal, and a wait behind an object method", wf(i, "wakeWorkflow").handlers[0]?.name === "wakeTask" && has(wf(i, "wakeWorkflow"), "wait"), wf(i, "wakeWorkflow").handlers);
+  i = fld("b-3-aliased-executechild-inlines-child-body.ts");
+  check("b-3 executeChild or startChild through a variable is a child, not its body", kinds(wf(i, "archive")).join() === "activity,child" && names(i) === "deleteFilesWorkflow,archive", [names(i), kinds(wf(i, "archive"))]);
+
+  // Returns, breaks, switches
+  i = fld("b-61-return-in-inlined-helper.ts");
+  check("b-61 every way out of a helper reaches the next step", orphans(wf(i, "review")).length === 0 && has(wf(i, "review"), "end") && wf(i, "review").nodes.some((n) => n.label === "Active?"), mm(i, "review"));
+  i = fld("b-35-return-in-scope-callback-ends-flow.ts");
+  check("b-35 a return in a scope callback or a helper goes on after it", edge(wf(i, "scopeReturn"), "Discard", "Paused?") && edge(wf(i, "helperReturn"), "Discard", "Done"), mm(i, "scopeReturn"));
+  i = fld("b-60-return-in-parallel-map-callback.ts");
+  check("b-60 both returns of a parallel map callback reach the step after", edge(wf(i, "collectAll"), "Fetch fast", "Publish") && edge(wf(i, "collectAll"), "Fetch slow", "Publish"), mm(i, "collectAll"));
+  i = fld("b-40-helper-switch-return-disconnects.ts");
+  check("b-40 a helper that returns from every switch case stays connected", orphans(wf(i, "wf")).length === 0 && labels(wf(i, "wf")).includes("Finish") && edge(wf(i, "wf"), "Step a", "No outcome?"), mm(i, "wf"));
+  i = fld("c-2-helper-early-return.ts");
+  check("c-2 a step behind a helper's early return is conditional", has(wf(i, "earlyReturnWorkflow"), "decision") && edge(wf(i, "earlyReturnWorkflow"), "Audit", "Last"), mm(i, "earlyReturnWorkflow"));
+  i = fld("c-8-helper-return-dead-end.ts");
+  check("c-8 an arm that returns from a helper goes on to the next step", edge(wf(i, "deadEndWorkflow"), "Purge", "Summary") && edge(wf(i, "deadEndWorkflow"), "Tidy", "Summary"), mm(i, "deadEndWorkflow"));
+  i = fld("samples-4-break-in-stepless-if-orphans-next-step.ts");
+  check("samples-4 a break that is the loop's only exit leads to the step after", orphans(wf(i, "drainThenFinish")).length === 0 && edge(wf(i, "drainThenFinish"), "Exit loop", "Finish"), mm(i, "drainThenFinish"));
+  i = fld("b-41-loop-break-exit-dropped.ts");
+  check("b-41 breaks in nested ifs, in a try, and at the end of the body", ["syncLoop", "retryUntilDone", "plainBreak"].every((n) => orphans(wf(i, n)).length === 0) && edge(wf(i, "retryUntilDone"), "Exit loop", "After loop") && edge(wf(i, "plainBreak"), "Attempt", "After loop"), mm(i, "retryUntilDone"));
+  i = fld("c-18-while-true-break-no-exit.ts");
+  check("c-18 a polling loop leaves by its break", edge(wf(i, "pollWorkflow"), "Exit loop", "Use"), mm(i, "pollWorkflow"));
+  i = fld("c-14-break-in-switch-case.ts");
+  check("c-14 a break in a switch case leaves the switch, not the loop", !wf(i, "breakInSwitchWorkflow").nodes.some((n) => n.label === "Exit loop") && edge(wf(i, "breakInSwitchWorkflow"), "Sync", "Record") && edge(wf(i, "breakInSwitchWorkflow"), "Ok?", "Record"), mm(i, "breakInSwitchWorkflow"));
+  i = fld("b-63-helper-awaited-in-if-condition.ts", "c-10-step-in-if-condition.ts");
+  check("b-63 c-10 a helper awaited in an if condition runs before the decision", region(wf(i, "onLeave"), "parallel").length === 1 && labels(wf(i, "conditionStepWorkflow")).includes("Mark"), [mm(i, "onLeave"), labels(wf(i, "conditionStepWorkflow"))]);
+
+  // Error paths
+  i = fld("b-2-promise-catch-callback-steps-on-main-line.ts");
+  check("b-2 a .catch callback is the step's error arm", arms(wf(i, "startWithCleanup").nodes.find((n) => n.name === "startThing")) === "ok/on error", mm(i, "startWithCleanup"));
+  i = fld("b-33-catch-steps-on-main-line.ts");
+  check("b-33 a try around a package call: the call is unknown, the catch its error arm", unknowns(wf(i, "batchWorkflow")).length === 1 && arms(unknowns(wf(i, "batchWorkflow"))[0]) === "ok/on error", mm(i, "batchWorkflow"));
+  check("a try with nothing visible in it still keeps its catch off the main line", arms(one(`try { input.check(); } catch (e) { await refund(1); } await ship(1);`).nodes.find((n) => n.subtype === "try")) === "no/on error");
+  i = fld("c-9-swallowing-catch.ts");
+  check("c-9 a catch that carries on flows to what follows the try", edge(wf(i, "swallowWorkflow"), "Record error", "After"), mm(i, "swallowWorkflow"));
+  i = fld("samples-9-finally-drawn-as-next-step.ts", "c-11-finally.ts");
+  check("samples-9 c-11 a finally block is framed as running on failure too", wf(i, "workThenCleanup").regions.some((r) => r.kind === "group" && r.subtype === "finally") && wf(i, "finallyWorkflow").regions.some((r) => r.subtype === "finally"), wf(i, "workThenCleanup").regions);
+  i = fld("samples-3-saga-compensation-array-dropped.ts");
+  check("samples-3 a saga: compensations pushed to a list are drawn where the list is run", region(wf(i, "openAccount"), "try").length === 1 && region(wf(i, "openAccount"), "compensation").length === 1 && labels(wf(i, "openAccount")).join() === "Create account,Add address,Add client,Clear postal addresses,Remove client" && unknowns(wf(i, "openAccount")).length === 0, mm(i, "openAccount"));
+  const lost = one(`const undo: Array<() => Promise<void>> = []; await charge(1); undo.push(() => refund(1)); await ship(1);`);
+  check("closures put in a list nobody is seen to run are an unknown, not silence", unknowns(lost).length === 1 && unknowns(lost)[0]!.unknown!.code === "opaque-call", lost.nodes);
+
+  // Concurrency
+  i = fld("samples-6-promise-variables-lose-concurrency.ts", "b-42-race-over-promise-variables.ts", "c-16-map-then-promise-all.ts", "b-1-map-into-wait-helper-drawn-sequential.ts");
+  check("samples-6 promises in variables: raced, and gathered from a loop", region(wf(i, "raceVar"), "race").length === 1 && region(wf(i, "startedThenRaced"), "race").length === 1 && region(wf(i, "fanOut"), "parallel").length === 1 && region(wf(i, "fanOut"), "loop").length === 0, mm(i, "fanOut"));
+  check("b-42 a timer and a wait held in variables, then raced", region(wf(i, "waitWithTimeout"), "race").length === 1, mm(i, "waitWithTimeout"));
+  check("c-16 a map awaited later by Promise.all is drawn once, in parallel", region(wf(i, "mapThenAllWorkflow"), "parallel").length === 1 && region(wf(i, "mapThenAllWorkflow"), "loop").length === 0 && steps(wf(i, "mapThenAllWorkflow")).length === 2, mm(i, "mapThenAllWorkflow"));
+  check("b-1 a mapped list handed to a helper that awaits it all", region(wf(i, "fanOut~2"), "parallel").length === 1 && region(wf(i, "fanOut~2"), "loop").length === 0, [names(i), mm(i, "fanOut~2")]);
+  i = fld("b-50-short-circuit-steps-drawn-unconditional.ts");
+  check("b-50 steps behind ?? and && are conditional", wf(i, "resumeOrOpen").nodes.filter((n) => n.kind === "decision").length === 2 && edge(wf(i, "resumeOrOpen"), "Send notice", "Scan"), mm(i, "resumeOrOpen"));
+  i = fld("samples-2-negated-condition-arms-swapped.ts");
+  const neg = wf(i, "negatedIntoVariable");
+  check("samples-2 a negated wait result in a variable keeps its arms", neg.edges.some((e) => e.label === "timed out" && neg.nodes.find((n) => n.id === e.to)?.label === "Refund") && neg.edges.some((e) => e.label === "received" && neg.nodes.find((n) => n.id === e.to)?.label === "Ship"), mm(i, "negatedIntoVariable"));
+
+  // Names and values that are not static
+  i = fld("samples-7-reassigned-let-used-as-static-signal-name.ts", "c-17-reassigned-sleep-duration.ts", "b-5-computed-sleep-labelled-zero.ts");
+  check("samples-7 a signal named by a reassigned variable is unknown", unknowns(wf(i, "release"))[0]?.unknown?.code === "computed-name" && !wf(i, "release").nodes.some((n) => n.kind === "signal"), wf(i, "release").nodes);
+  const cs = wf(i, "computedSleepWorkflow").nodes.find((n) => n.kind === "timer");
+  const b5 = wf(i, "waitUntilDeadline").nodes.find((n) => n.kind === "timer");
+  check("c-17 b-5 a computed sleep has no duration and says it is computed", cs?.durationMs === undefined && cs?.label === "Wait, time computed" && b5?.durationMs === undefined && b5?.label === "Wait, time computed", [cs, b5]);
+  i = fld("samples-5-condition-allhandlersfinished-dropped.ts", "b-48-condition-allHandlersFinished-dropped.ts");
+  check("samples-5 b-48 condition(allHandlersFinished) is a wait, alone or through a namespace", names(i).includes("onlyDrain") && names(i).includes("onlyDrainNs") && labels(wf(i, "drain")).join() === "Work,Wait until all handlers finished" && has(wf(i, "namedPredicate"), "wait"), names(i));
+  i = fld("samples-10-nexus-operations-invisible.ts");
+  const nx = wf(i, "startThenWait");
+  check("samples-10 Nexus operations are steps, and their result is not a child", wf(i, "echoCaller").nodes[1]?.subtype === "nexus" && wf(i, "echoCaller").nodes[1]?.name === "echo" && nx.nodes[1]?.subtype === "nexus-start" && nx.nodes[2]?.subtype === "nexus-result" && !mm(i, "startThenWait").includes("child"), [wf(i, "echoCaller").nodes, nx.nodes]);
+  i = fld("c-19-settimeout-timer.ts");
+  check("c-19 setTimeout in workflow code is a durable timer", wf(i, "throttledWorkflow").nodes.find((n) => n.kind === "timer")?.durationMs === 800, wf(i, "throttledWorkflow").nodes);
+  i = fld("b-24-package-helper-silent.ts", "b-27-reexported-package-fn-is-step.ts", "b-49-unresolved-handler-kind-guessed.ts", "b-25-unresolved-handler-says-computed.ts");
+  check("b-27 a plain function re-exported from a package is not a step and not a workflow", !names(i).includes("pickProvider"), names(i));
+  check("b-25 b-49 a handler whose definition is not readable says so, and claims no kind", mm(i, "waitForResponse").includes("handler ? (definition not read)") && !mm(i, "waitForResponse").includes("computed"), mm(i, "waitForResponse"));
+  i = analyseFiles({ paths: [join(dir, "b-24-package-helper-silent.ts")], root: dir, workflows: ["runFlowWorkflow"] });
+  check("b-24 a workflow whose whole body is a package call, when named: an unknown", unknowns(wf(i, "runFlowWorkflow")).length === 1, i.workflows);
+
+  // Labels
+  i = fld("samples-8-url-in-string-read-as-comment.ts", "samples-13-comment-labels-mislead.ts", "b-64-label-drops-object-qualifier.ts");
+  check("samples-8 a // inside a string is not a comment", labels(wf(i, "fetchIt")).join() === "Download", labels(wf(i, "fetchIt")));
+  check("samples-13 notes to the next developer are not labels", labels(wf(i, "loop")).join() === "Wait 1 min,Any pending?,Continue as new", labels(wf(i, "loop")));
+  check("b-64 a comparison says whose id, and a child is not 'Run run'", mm(i, "refreshAll").includes("active id") && labels(wf(i, "refreshAll")).includes("Run refresh service"), mm(i, "refreshAll"));
+  const lab = one(`// Take the payment\n await charge(1);\n await ship(1); // this could be slow\n // TODO: retry\n await notify(1);\n // eslint-disable-next-line no-await-in-loop\n await audit(1);\n await refund(1); // Give it back`);
+  check("a short comment that names the step is a label; a remark, a TODO and a directive are not", labels(lab).join() === "Take the payment,Ship,Notify,Audit,Give it back", labels(lab));
+  check("a negated method reads as one negative", one(`if (!input.judgment.startsWith("APPROVE")) { await refund(1); }`).nodes.some((n) => n.label === "Judgment does not start with APPROVE?") && one(`while (!input.timer.isComplete()) { await charge(1); }`).regions[0]?.label === "While not complete", one(`if (!input.judgment.startsWith("APPROVE")) { await refund(1); }`).nodes.map((n) => n.label));
+
+  // Detection
+  i = fld("samples-1-client-function-takes-workflow.ts");
+  check("samples-1 client code that starts a workflow by reference does not take it over", names(i) === "realWorkflow", names(i));
+  i = fld("c-13-client-start-hides-workflow", "b-4-client-execute-in-test-helper");
+  check("c-13 b-4 a client or test file beside the workflows changes nothing", names(i) === "broadcast,startVmWorkflow,stopVmWorkflow", names(i));
+  i = fld("c-7-client-handle-result.ts", "b-46-non-temporal-functions-detected.ts", "b-23-early-return-false-positive.ts", "b-70-zero-step-function-reported-as-workflow.ts", "c-5-activity-file-false-positive", "b-47-duplicate-warning-for-non-workflow");
+  check("b-23 b-46 b-47 b-70 c-5 c-7 code with no Temporal step is not a workflow, and earns no warning", i.workflows.length === 0 && !i.diagnostics.some((d) => d.severity === "warning"), [names(i), i.diagnostics]);
+  i = fld("c-12-same-name-activity");
+  check("c-12 an activity that shares its workflow's name is not a second workflow", names(i) === "syncAccount" && i.diagnostics.length === 0, [names(i), i.diagnostics]);
+  i = fld("samples-12-reexported-workflows-not-found/index.ts");
+  check("samples-12 the Worker's entry file: re-exports are followed, under the exported names", names(i) === "Pinned,order", names(i));
+  check("samples-12 the directory lists each function once, under its own name, and says the other", names(fld("samples-12-reexported-workflows-not-found")) === "order,pinnedImpl" && fld("samples-12-reexported-workflows-not-found").diagnostics.some((d) => d.message.includes('"Pinned"')), fld("samples-12-reexported-workflows-not-found"));
+  check("b-28 b-45 barrels: export * and named re-exports", names(fld("b-28-barrel-entry-finds-nothing.ts")) === "aliasA,workflowB" && names(fld("b-45-barrel-entry/index.ts")) === "orderWorkflow", names(fld("b-28-barrel-entry-finds-nothing.ts")));
+  check("b-69 a barrel that renames, aliases through a namespace, destructures and wraps", names(fld("b-69-barrel-entry-detection/index.ts")).split(",").sort().join() === "applyArchiveWorkflow,cleanupArchiveWorkflow,orderWorkflow,prepareArchiveWorkflow,refundWorkflow,syncWrapperWorkflow", names(fld("b-69-barrel-entry-detection/index.ts")));
+  check("c-6 a workflow imported and exported again by the entry file", names(fld("c-6-reexported-workflow/workflows.ts")).split(",").sort().join() === "childFlow,parentFlow", names(fld("c-6-reexported-workflow/workflows.ts")));
+  i = fld("b-44-non-async-workflow-missed.ts", "b-22-workflow-called-by-workflow-dropped.ts", "c-20-workflow-also-called-directly.ts");
+  check("b-44 a workflow need not be async", names(i).includes("cleanupWorkflow") && names(i).includes("purgeWorkflow"), names(i));
+  check("b-22 c-20 a workflow another workflow also calls is still listed", ["updateOne", "updateAll", "runPipeline", "testRun", "scheduleRun"].every((n) => names(i).split(",").includes(n)), names(i));
+  check("samples-14 a directory scan reads .js workflow files", names(fld("samples-14-dir-scan-skips-js")) === "example", names(fld("samples-14-dir-scan-skips-js")));
+  check("b-67 a package.json imports alias is followed without a tsconfig", labels(wf(fld("b-67-package-imports-alias/src/workflow.ts"), "backup")).join() === "Run backup,Deliver report", fld("b-67-package-imports-alias/src/workflow.ts"));
+  const dflt = analyseSource(`${PRELUDE}\nexport default async function () { await charge(1); }`);
+  check("an anonymous default export is the workflow named default", dflt.workflows[0]?.name === "default");
+  const twice = analyseSource(`${PRELUDE}\nexport async function a() { await charge(1); }`, { fileName: "/p/src/a.ts", files: { "/p/src/x.test.ts": "" } });
+  check("a path under the root is relative to it", twice.workflows[0]?.loc.file === "a.ts");
+  const outside = analyseFiles({ paths: [join(dir, "samples-8-url-in-string-read-as-comment.ts")], cwd: tmpdir() });
+  check("a path outside the working directory is never absolute", outside.workflows[0]?.loc.file === "samples-8-url-in-string-read-as-comment.ts", outside.workflows[0]?.loc);
+  const again = analyseSource(`${PRELUDE}\nexport async function a() { await charge(1); }`, { files: { "b.ts": "" }, workflows: ["a"] });
+  check("a name the output printed is accepted back", again.workflows[0]?.name === "a");
+  const quiet = analyseSource(`import { log } from "@temporalio/workflow";\nimport { run } from "./agent";\nexport async function agentWorkflow(q: string) { return run(q); }`, { files: { "agent.ts": "export function run(q: string) { return q; }" } });
+  check("a function in a workflow module with nothing to draw is said, with a pointer to adapters", quiet.workflows.length === 0 && quiet.diagnostics.some((d) => d.severity === "info" && d.message.includes("agentWorkflow") && d.message.includes("docs/adapters.md")), quiet.diagnostics);
+
+  // The invariant, over everything in the field directory.
+  const all = fld(".");
+  const bad = all.workflows.flatMap((w) => orphans(w).map((id) => id));
+  check(`every node of all ${all.workflows.length} field workflows is reachable from the start, or sits in a handler or compensation`, bad.length === 0, bad);
+  check("every field diagram passes the Mermaid lint and the schema", all.workflows.every((w) => lintMermaid(toMermaid(w)).length === 0) && validate(JSON.parse(readFileSync(join(pkg, "schema/ir.schema.json"), "utf8")), JSON.parse(toJSON(all))).length === 0, all.workflows.filter((w) => lintMermaid(toMermaid(w)).length > 0).map((w) => lintMermaid(toMermaid(w))));
+  check("the invariant holds for every inline workflow in this file", inlineOrphans.length === 0, inlineOrphans);
 }
 
 done();
