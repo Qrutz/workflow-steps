@@ -1,0 +1,57 @@
+flowchart TD
+  n1(["Start"])
+  n2["Send welcome email"]
+  n3{{"Free trial: ends early when the customer cancels"}}
+  n4["Send cancellation email"]
+  n5(["End"])
+  subgraph r1["While periods under max periods"]
+    n6["Charge this period"]
+    n7{"Not ok?"}
+    n8["Send payment failed email"]
+    n9{{"Grace period for a new card"}}
+    n10{"Not fixed or cancelled?"}
+    n11["Revoke access"]
+    n12(["End"])
+    n13(["Skip"])
+    subgraph r2["First to finish"]
+      n14{{"Billing period"}}
+      n15{{"Wait for cancel"}}
+    end
+    n16{"Not cancelled?"}
+    n17(["Exit loop"])
+    n18["Send renewal reminder"]
+  end
+  subgraph r3["Runs even if cancelled"]
+    n19["Send cancellation email"]
+    n20["Revoke access"]
+  end
+  subgraph msgs["Messages"]
+    h1(["signal cancel"])
+    h2(["signal paymentMethodUpdated"])
+    h3(["query plan"])
+    h4(["query periodsBilled"])
+    subgraph r4["update changePlan"]
+      n21["The change is durable before the update returns"]
+    end
+  end
+  n1 --> n2
+  n2 --> n3
+  n3 -->|"received"| n4
+  n3 -->|"timed out"| n6
+  n4 --> n5
+  n6 --> n7
+  n7 -->|"yes"| n8
+  n7 -->|"no"| n14
+  n7 -->|"no"| n15
+  n8 --> n9
+  n9 --> n10
+  n10 -->|"yes"| n11
+  n10 -->|"no"| n13
+  n11 --> n12
+  n14 --> n16
+  n15 --> n16
+  n16 -->|"no"| n17
+  n16 -->|"yes"| n18
+  n17 --> n19
+  n18 --> n19
+  n19 --> n20

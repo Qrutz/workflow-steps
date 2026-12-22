@@ -1,0 +1,196 @@
+# The step graph (IR)
+
+One JSON document per analysis. It is the only thing the outputs read: Mermaid, the diff, the check and the overlay all work from it, and so can your own renderer.
+
+- Schema: [`schema/ir.schema.json`](../schema/ir.schema.json) (JSON Schema draft-07).
+- Types: `StepsIR`, `Workflow`, `StepNode`, `Region`, `Edge`, `Handler` from `workflow-steps`.
+- Version: `irVersion`, currently `"1.0"`.
+
+## Document
+
+```json
+{
+  "irVersion": "1.0",
+  "generator": { "name": "workflow-steps", "version": "0.1.0" },
+  "workflows": [ ... ],
+  "diagnostics": [ { "severity": "warning", "message": "...", "file": "...", "line": 12 } ]
+}
+```
+
+`diagnostics` are things the analyser wants a person to know that are not in the graph: an entry file it could not read, a workflow name that was asked for and not found, two workflows with the same name.
+
+## Workflow
+
+| Field | Meaning |
+|---|---|
+| `name` | The exported function's name. |
+| `title` | The first sentence of the comment directly above the function, when there is one. |
+| `loc` | Where the function is. |
+| `body` | Ordered ids of the top-level nodes and regions. The main line, in source order. |
+| `nodes` | Every node, flat, in reading order. |
+| `regions` | Every region, flat. Nesting is by `parent`. |
+| `edges` | Flow between nodes. |
+| `handlers` | Signals, updates and queries the workflow registers. |
+
+The graph is given twice on purpose. `edges` say what follows what. `body` and each region's `children` say what contains what, in order. A flowchart renderer uses the first, a structured or indented renderer the second, and neither has to rebuild the other.
+
+## Node
+
+| Field | Meaning |
+|---|---|
+| `id` | Stable id. See below. |
+| `kind` | One of the kinds below. A closed set. |
+| `subtype` | Finer than kind. Free text. Adapters put their own words here. |
+| `label` | Line one. What a person calls the step. |
+| `labelSource` | `summary`, `comment`, `adapter` or `derived`. `derived` means nobody wrote it. |
+| `detail` | Line two. One fact: the condition, what it waits for, the workflow type. |
+| `name` | The runtime identity when it is static: activity type, child workflow type, signal name, patch id. |
+| `summary` | The call's static `summary` option. The overlay matches on it. |
+| `durationMs` | A static timer duration or wait timeout. Absent when it is computed. |
+| `timeout` | `true` on a wait that starts a timer, whether or not the duration is static. |
+| `arms` | Named ways out: `{ id, label, region? }`. `region` is the arm's region when the arm holds nodes. |
+| `waitsFor` | On a wait: the signals and updates whose handlers write what its predicate reads. |
+| `unknown` | `{ code, message }`. Only on `unknown` nodes. |
+| `region` | The innermost region. Absent at the top level. |
+| `loc` | `{ file, line, endLine }`. `file` is relative to the analysis root. Lines are 1-based. |
+| `sites` | The call expressions the node stands for. See "Call sites". |
+
+### Node kinds
+
+| Kind | What it is | Subtypes |
+|---|---|---|
+| `start` | The workflow function's entry. One per workflow, id `<workflow>/start`. | |
+| `activity` | An activity call. With an adapter, any durable call the adapter maps here. | `local` |
+| `child` | A child workflow. | `start`, `execute` |
+| `timer` | `sleep`. | |
+| `wait` | Something the workflow waits for. | `condition`, `trigger`, `child-result` |
+| `signal` | A message sent to another workflow. | `signal`, `cancel` |
+| `decision` | An `if`, `switch` or ternary that changes which steps run. | `if`, `switch` |
+| `marker` | A version gate, or a recursive call that is not expanded. | `patch`, `deprecate-patch`, `repeat` |
+| `continue-as-new` | Ends this execution and starts the next. | |
+| `end` | An arm that ends. | `return`, `fail`, `break`, `continue` |
+| `unknown` | Looks like a step and cannot be resolved from the source. | |
+
+A node other than a `decision` can have `arms`: a `wait` with a timeout has `received` and `timed out`, an activity inside a one-step `try` has `ok` and `on error`, a `marker` from `if (patched(..))` has `patched` and `original`.
+
+### Unknown
+
+`unknown.code` is one of:
+
+| Code | Meaning |
+|---|---|
+| `computed-name` | The activity, member or message name is a run-time value (`acts[name]()`). |
+| `unresolved-import` | The called function is imported from a project file that could not be read. |
+| `depth-limit` | Helper calls nested deeper than the analyser follows (default 8). |
+| `query-step` | A step inside a query handler. Temporal does not allow it. |
+| `unresolved-handler` | A `setHandler` whose definition is not a visible `defineSignal` / `defineUpdate` / `defineQuery`. |
+
+An unknown node keeps its place in the flow. The edges around it are real. Only its identity is missing.
+
+## Region
+
+| Field | Meaning |
+|---|---|
+| `id` | Stable id. |
+| `kind` | One of the kinds below. |
+| `subtype` | Finer than kind. |
+| `label`, `detail` | What the frame says. |
+| `parent` | The enclosing region. Absent at the top level. |
+| `children` | Ordered ids of the nodes and regions directly inside. |
+| `of` | What the region belongs to. See the table. |
+| `loc` | Where it is. |
+
+| Kind | What it is | `of` | Subtypes |
+|---|---|---|---|
+| `arm` | One arm of a node with arms, or one branch of a `parallel` / `race`. | the node, or the fork region | |
+| `loop` | A loop whose body holds a step. Not unrolled. | | `for-each`, `while`, `repeat` |
+| `parallel` | `Promise.all` / `allSettled`. | | `each` (a parallel map), `pool` (N workers) |
+| `race` | `Promise.race` / `any`. | | `each` |
+| `try` | The steps a compensation guards. | | |
+| `compensation` | A `catch` that holds steps. | its `try` region | `on-error`, `on-cancel` |
+| `scope` | A `CancellationScope`. | | `non-cancellable`, `cancellable`, `with-timeout` |
+| `handler` | The body of a signal or update handler that holds steps. | the handler id | `signal`, `update`, `query` |
+| `group` | The steps of one helper function, where it was called. | | |
+
+Where regions are listed:
+
+- A decision's arm regions are reached from the node's `arms[].region`. They are not in any `children` list.
+- A fork's arm regions are `children` of the `parallel` or `race` region.
+- A `compensation` region is listed in the same `children` list as its `try`, after the flow.
+- A `handler` region is reached from `handlers[].region`. It has no parent and is not in `body`.
+
+Walking `body`, then for each node its `arms[].region`, then each region's `children`, then `handlers[].region`, visits every node exactly once. The test suite checks this.
+
+## Edge
+
+| Field | Meaning |
+|---|---|
+| `id` | `<from>-><to>` plus `:<arm>` when it leaves by an arm. |
+| `from`, `to` | Node ids. Always nodes, never regions. |
+| `arm`, `label` | The arm of `from` this edge leaves by, and its label. |
+| `kind` | `flow`, or `loop-back` for the edge from a `continue-as-new` node to the start. |
+
+What edges do not say:
+
+- A loop has no back edge. The `loop` region says it repeats. An edge leaves the loop from wherever the body can fall through or `break`.
+- A `try` and its `compensation` are not joined by an edge. `compensation.of` names the `try`.
+- A handler region has edges only inside itself. A handler runs beside the main line, whenever its message arrives.
+- A `parallel` or `race` region has one edge from the node before into each arm, and one from each arm to the node after.
+
+## Handler
+
+`{ id, kind, name, region?, unknown?, loc }`. `kind` is `signal`, `query` or `update`. `name` is the message name, or `"*"` for a default handler. `region` is set when the handler's body holds steps. `unknown` is set when the name could not be read.
+
+## Ids
+
+Two forms.
+
+**Named steps**: `<workflow>/<kind>:<name>#<n>`. The name is the runtime identity: the activity type, the child workflow type, the signal name, the patch id. `n` counts calls of that name in reading order, across the workflow.
+
+```
+moneyTransfer/activity:withdraw#1
+moneyTransfer/activity:sendReceipt#2
+quarterlyReport/child:archiveReport#1
+```
+
+**Structure** (decisions, waits, timers, ends, regions, and steps with no static name): a path. `<parent>/<kind>#<n>`, where the parent is the enclosing region or the workflow, and `n` counts that kind among its siblings. An arm region is `<node id>:<arm id>`.
+
+```
+moneyTransfer/decision#1
+moneyTransfer/decision#1:yes/wait#1
+moneyTransfer/decision#1:yes/wait#1:timeout/end#1
+cart/loop#1/loop#1
+```
+
+Inside a handler region, named steps are counted within the handler: `subscription/handler:update:changePlan/steps/activity:updatePlan#1`.
+
+### What does not change an id
+
+- Adding, removing or moving anything that is not a step: logging, variables, comments, blank lines.
+- Renaming a variable, a parameter, or the local alias of an activity.
+- Changing a label, a comment or a summary.
+- Adding a step with a new name. It gets one new id and nothing else moves.
+- Any change to another workflow, or (for the main line) to a handler.
+
+### What does
+
+- Adding another call of the same activity earlier in the workflow shifts that activity's `#n` from there on.
+- Adding a decision, wait, timer or loop before a sibling of the same kind shifts that kind's `#n` in that region, and with it the path of everything inside.
+- Wrapping steps in a new branch, loop or `try` changes the path of the structure inside it. Named steps keep their id.
+- Renaming an activity changes its id. It is a different step.
+
+Ids are not line numbers and not hashes of the source. They are made of the things a reader would use to point at a step: its name, and where it sits.
+
+## Call sites
+
+`sites` lists the call expressions a node stands for:
+
+```json
+{ "file": "money-transfer.ts", "pos": 1450, "end": 1502, "via": [ { "file": "...", "pos": 0, "end": 0, "fnPos": 0 } ] }
+```
+
+`pos` and `end` are character offsets of the call expression. `via` is the chain of helper calls the analyser followed to reach it, outermost first, with `fnPos` the helper function's start. A node has more than one site when two calls were folded into it. Offsets change with every edit. They are for tools that rewrite source at build time, and `diff` ignores them. Pass `sites: false` (or `--no-sites`) to leave them out.
+
+## Versioning
+
+`irVersion` is `major.minor`. A minor version adds optional fields, node subtypes, region subtypes or `unknown` codes. A major version changes or removes a field, a kind, or the id scheme. A reader should accept any `1.x` and ignore fields it does not know.

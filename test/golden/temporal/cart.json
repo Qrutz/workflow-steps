@@ -1,0 +1,425 @@
+{
+  "irVersion": "1.0",
+  "generator": {
+    "name": "workflow-steps",
+    "version": "0.1.0"
+  },
+  "workflows": [
+    {
+      "name": "cart",
+      "loc": {
+        "file": "entity.ts",
+        "line": 19,
+        "endLine": 49
+      },
+      "body": [
+        "cart/start",
+        "cart/loop#1"
+      ],
+      "nodes": [
+        {
+          "id": "cart/start",
+          "kind": "start",
+          "label": "Start",
+          "labelSource": "derived",
+          "detail": "cart",
+          "loc": {
+            "file": "entity.ts",
+            "line": 19,
+            "endLine": 49
+          }
+        },
+        {
+          "id": "cart/loop#1/wait#1",
+          "kind": "wait",
+          "subtype": "condition",
+          "label": "Wait for change or checkout",
+          "labelSource": "derived",
+          "detail": "signals · up to 30 days",
+          "durationMs": 2592000000,
+          "timeout": true,
+          "waitsFor": [
+            "change",
+            "checkout"
+          ],
+          "region": "cart/loop#1",
+          "loc": {
+            "file": "entity.ts",
+            "line": 28,
+            "endLine": 28
+          },
+          "sites": [
+            {
+              "file": "entity.ts",
+              "pos": 1253,
+              "end": 1312,
+              "via": []
+            }
+          ],
+          "arms": [
+            {
+              "id": "received",
+              "label": "received"
+            },
+            {
+              "id": "timeout",
+              "label": "timed out",
+              "region": "cart/loop#1/wait#1:timeout"
+            }
+          ]
+        },
+        {
+          "id": "cart/loop#1/wait#1:timeout/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "region": "cart/loop#1/wait#1:timeout",
+          "loc": {
+            "file": "entity.ts",
+            "line": 29,
+            "endLine": 29
+          }
+        },
+        {
+          "id": "cart/activity:applyChange#1",
+          "kind": "activity",
+          "label": "Apply change",
+          "labelSource": "derived",
+          "detail": "activity · applyChange",
+          "name": "applyChange",
+          "region": "cart/loop#1/loop#1",
+          "loc": {
+            "file": "entity.ts",
+            "line": 33,
+            "endLine": 33
+          },
+          "sites": [
+            {
+              "file": "entity.ts",
+              "pos": 1434,
+              "end": 1467,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "cart/loop#1/decision#1",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Checkout set?",
+          "labelSource": "derived",
+          "detail": "checkout",
+          "region": "cart/loop#1",
+          "loc": {
+            "file": "entity.ts",
+            "line": 38,
+            "endLine": 38
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes",
+              "region": "cart/loop#1/decision#1:yes"
+            },
+            {
+              "id": "no",
+              "label": "no"
+            }
+          ]
+        },
+        {
+          "id": "cart/activity:checkoutCart#1",
+          "kind": "activity",
+          "label": "Checkout cart",
+          "labelSource": "derived",
+          "detail": "activity · checkoutCart",
+          "name": "checkoutCart",
+          "region": "cart/loop#1/decision#1:yes",
+          "loc": {
+            "file": "entity.ts",
+            "line": 39,
+            "endLine": 39
+          },
+          "sites": [
+            {
+              "file": "entity.ts",
+              "pos": 1580,
+              "end": 1606,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "cart/loop#1/decision#1:yes/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "region": "cart/loop#1/decision#1:yes",
+          "loc": {
+            "file": "entity.ts",
+            "line": 38,
+            "endLine": 41
+          }
+        },
+        {
+          "id": "cart/loop#1/decision#2",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Applied at least 500 or history long?",
+          "labelSource": "derived",
+          "detail": "{applied} ≥ 500 or workflowInfo().continueAsNewSuggested",
+          "region": "cart/loop#1",
+          "loc": {
+            "file": "entity.ts",
+            "line": 43,
+            "endLine": 43
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes",
+              "region": "cart/loop#1/decision#2:yes"
+            },
+            {
+              "id": "no",
+              "label": "no"
+            }
+          ]
+        },
+        {
+          "id": "cart/activity:saveSnapshot#1",
+          "kind": "activity",
+          "label": "Save snapshot",
+          "labelSource": "derived",
+          "detail": "activity · saveSnapshot",
+          "name": "saveSnapshot",
+          "region": "cart/loop#1/decision#2:yes",
+          "loc": {
+            "file": "entity.ts",
+            "line": 44,
+            "endLine": 44
+          },
+          "sites": [
+            {
+              "file": "entity.ts",
+              "pos": 1744,
+              "end": 1783,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "cart/loop#1/decision#2:yes/continue-as-new#1",
+          "kind": "continue-as-new",
+          "label": "Continue as new",
+          "labelSource": "derived",
+          "detail": "fresh history, same workflow id",
+          "region": "cart/loop#1/decision#2:yes",
+          "loc": {
+            "file": "entity.ts",
+            "line": 46,
+            "endLine": 46
+          },
+          "sites": [
+            {
+              "file": "entity.ts",
+              "pos": 1841,
+              "end": 1893,
+              "via": []
+            }
+          ]
+        }
+      ],
+      "regions": [
+        {
+          "id": "cart/loop#1",
+          "kind": "loop",
+          "subtype": "repeat",
+          "label": "Repeat",
+          "detail": "until it exits",
+          "children": [
+            "cart/loop#1/wait#1",
+            "cart/loop#1/loop#1",
+            "cart/loop#1/decision#1",
+            "cart/loop#1/decision#2"
+          ],
+          "loc": {
+            "file": "entity.ts",
+            "line": 27,
+            "endLine": 48
+          }
+        },
+        {
+          "id": "cart/loop#1/wait#1:timeout",
+          "kind": "arm",
+          "label": "timed out",
+          "parent": "cart/loop#1",
+          "children": [
+            "cart/loop#1/wait#1:timeout/end#1"
+          ],
+          "of": "cart/loop#1/wait#1",
+          "loc": {
+            "file": "entity.ts",
+            "line": 28,
+            "endLine": 28
+          }
+        },
+        {
+          "id": "cart/loop#1/loop#1",
+          "kind": "loop",
+          "subtype": "while",
+          "label": "While any pending",
+          "detail": "pending.length > 0",
+          "parent": "cart/loop#1",
+          "children": [
+            "cart/activity:applyChange#1"
+          ],
+          "loc": {
+            "file": "entity.ts",
+            "line": 31,
+            "endLine": 36
+          }
+        },
+        {
+          "id": "cart/loop#1/decision#1:yes",
+          "kind": "arm",
+          "label": "yes",
+          "parent": "cart/loop#1",
+          "children": [
+            "cart/activity:checkoutCart#1",
+            "cart/loop#1/decision#1:yes/end#1"
+          ],
+          "of": "cart/loop#1/decision#1",
+          "loc": {
+            "file": "entity.ts",
+            "line": 38,
+            "endLine": 38
+          }
+        },
+        {
+          "id": "cart/loop#1/decision#2:yes",
+          "kind": "arm",
+          "label": "yes",
+          "parent": "cart/loop#1",
+          "children": [
+            "cart/activity:saveSnapshot#1",
+            "cart/loop#1/decision#2:yes/continue-as-new#1"
+          ],
+          "of": "cart/loop#1/decision#2",
+          "loc": {
+            "file": "entity.ts",
+            "line": 43,
+            "endLine": 43
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "cart/start->cart/loop#1/wait#1",
+          "from": "cart/start",
+          "to": "cart/loop#1/wait#1",
+          "kind": "flow"
+        },
+        {
+          "id": "cart/loop#1/wait#1->cart/loop#1/wait#1:timeout/end#1:timeout",
+          "from": "cart/loop#1/wait#1",
+          "to": "cart/loop#1/wait#1:timeout/end#1",
+          "arm": "timeout",
+          "label": "timed out",
+          "kind": "flow"
+        },
+        {
+          "id": "cart/loop#1/wait#1->cart/activity:applyChange#1:received",
+          "from": "cart/loop#1/wait#1",
+          "to": "cart/activity:applyChange#1",
+          "arm": "received",
+          "label": "received",
+          "kind": "flow"
+        },
+        {
+          "id": "cart/activity:applyChange#1->cart/loop#1/decision#1",
+          "from": "cart/activity:applyChange#1",
+          "to": "cart/loop#1/decision#1",
+          "kind": "flow"
+        },
+        {
+          "id": "cart/loop#1/decision#1->cart/activity:checkoutCart#1:yes",
+          "from": "cart/loop#1/decision#1",
+          "to": "cart/activity:checkoutCart#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "cart/loop#1/decision#1->cart/loop#1/decision#2:no",
+          "from": "cart/loop#1/decision#1",
+          "to": "cart/loop#1/decision#2",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "cart/activity:checkoutCart#1->cart/loop#1/decision#1:yes/end#1",
+          "from": "cart/activity:checkoutCart#1",
+          "to": "cart/loop#1/decision#1:yes/end#1",
+          "kind": "flow"
+        },
+        {
+          "id": "cart/loop#1/decision#2->cart/activity:saveSnapshot#1:yes",
+          "from": "cart/loop#1/decision#2",
+          "to": "cart/activity:saveSnapshot#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "cart/activity:saveSnapshot#1->cart/loop#1/decision#2:yes/continue-as-new#1",
+          "from": "cart/activity:saveSnapshot#1",
+          "to": "cart/loop#1/decision#2:yes/continue-as-new#1",
+          "kind": "flow"
+        },
+        {
+          "id": "cart/loop#1/decision#2:yes/continue-as-new#1->cart/start",
+          "from": "cart/loop#1/decision#2:yes/continue-as-new#1",
+          "to": "cart/start",
+          "kind": "loop-back"
+        }
+      ],
+      "handlers": [
+        {
+          "id": "cart/handler:signal:change",
+          "kind": "signal",
+          "name": "change",
+          "loc": {
+            "file": "entity.ts",
+            "line": 23,
+            "endLine": 23
+          }
+        },
+        {
+          "id": "cart/handler:signal:checkout",
+          "kind": "signal",
+          "name": "checkout",
+          "loc": {
+            "file": "entity.ts",
+            "line": 24,
+            "endLine": 24
+          }
+        },
+        {
+          "id": "cart/handler:query:items",
+          "kind": "query",
+          "name": "items",
+          "loc": {
+            "file": "entity.ts",
+            "line": 25,
+            "endLine": 25
+          }
+        }
+      ]
+    }
+  ],
+  "diagnostics": []
+}

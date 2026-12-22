@@ -1,0 +1,252 @@
+{
+  "irVersion": "1.0",
+  "generator": {
+    "name": "workflow-steps",
+    "version": "0.1.0"
+  },
+  "workflows": [
+    {
+      "name": "regionReport",
+      "title": "One region's numbers",
+      "loc": {
+        "file": "fan-out.ts",
+        "line": 42,
+        "endLine": 54
+      },
+      "body": [
+        "regionReport/start",
+        "regionReport/activity:collectFigures#1",
+        "regionReport/decision#1",
+        "regionReport/activity:renderRegion#2"
+      ],
+      "nodes": [
+        {
+          "id": "regionReport/start",
+          "kind": "start",
+          "label": "Start",
+          "labelSource": "derived",
+          "detail": "regionReport",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 42,
+            "endLine": 54
+          }
+        },
+        {
+          "id": "regionReport/activity:collectFigures#1",
+          "kind": "activity",
+          "label": "Collect figures",
+          "labelSource": "derived",
+          "detail": "activity · collectFigures",
+          "name": "collectFigures",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 46,
+            "endLine": 46
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 2112,
+              "end": 2143,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "regionReport/decision#1",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "No figures?",
+          "labelSource": "derived",
+          "detail": "{figures} = 0",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 47,
+            "endLine": 47
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes",
+              "region": "regionReport/decision#1:yes"
+            },
+            {
+              "id": "no",
+              "label": "no"
+            }
+          ]
+        },
+        {
+          "id": "regionReport/decision#1:yes/timer#1",
+          "kind": "timer",
+          "label": "Wait 1 day",
+          "labelSource": "derived",
+          "detail": "durable timer",
+          "durationMs": 86400000,
+          "region": "regionReport/decision#1:yes",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 49,
+            "endLine": 49
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 2255,
+              "end": 2269,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "regionReport/activity:collectFigures#2",
+          "kind": "activity",
+          "label": "Collect figures",
+          "labelSource": "derived",
+          "detail": "activity · collectFigures",
+          "name": "collectFigures",
+          "region": "regionReport/decision#1:yes",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 50,
+            "endLine": 50
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 2295,
+              "end": 2326,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "regionReport/activity:renderRegion#1",
+          "kind": "activity",
+          "label": "Render region",
+          "labelSource": "derived",
+          "detail": "activity · renderRegion",
+          "name": "renderRegion",
+          "region": "regionReport/decision#1:yes",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 51,
+            "endLine": 51
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 2339,
+              "end": 2366,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "regionReport/decision#1:yes/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "region": "regionReport/decision#1:yes",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 47,
+            "endLine": 52
+          }
+        },
+        {
+          "id": "regionReport/activity:renderRegion#2",
+          "kind": "activity",
+          "label": "Render region",
+          "labelSource": "derived",
+          "detail": "activity · renderRegion",
+          "name": "renderRegion",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 53,
+            "endLine": 53
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 2381,
+              "end": 2410,
+              "via": []
+            }
+          ]
+        }
+      ],
+      "regions": [
+        {
+          "id": "regionReport/decision#1:yes",
+          "kind": "arm",
+          "label": "yes",
+          "children": [
+            "regionReport/decision#1:yes/timer#1",
+            "regionReport/activity:collectFigures#2",
+            "regionReport/activity:renderRegion#1",
+            "regionReport/decision#1:yes/end#1"
+          ],
+          "of": "regionReport/decision#1",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 47,
+            "endLine": 47
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "regionReport/start->regionReport/activity:collectFigures#1",
+          "from": "regionReport/start",
+          "to": "regionReport/activity:collectFigures#1",
+          "kind": "flow"
+        },
+        {
+          "id": "regionReport/activity:collectFigures#1->regionReport/decision#1",
+          "from": "regionReport/activity:collectFigures#1",
+          "to": "regionReport/decision#1",
+          "kind": "flow"
+        },
+        {
+          "id": "regionReport/decision#1->regionReport/decision#1:yes/timer#1:yes",
+          "from": "regionReport/decision#1",
+          "to": "regionReport/decision#1:yes/timer#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "regionReport/decision#1->regionReport/activity:renderRegion#2:no",
+          "from": "regionReport/decision#1",
+          "to": "regionReport/activity:renderRegion#2",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "regionReport/decision#1:yes/timer#1->regionReport/activity:collectFigures#2",
+          "from": "regionReport/decision#1:yes/timer#1",
+          "to": "regionReport/activity:collectFigures#2",
+          "kind": "flow"
+        },
+        {
+          "id": "regionReport/activity:collectFigures#2->regionReport/activity:renderRegion#1",
+          "from": "regionReport/activity:collectFigures#2",
+          "to": "regionReport/activity:renderRegion#1",
+          "kind": "flow"
+        },
+        {
+          "id": "regionReport/activity:renderRegion#1->regionReport/decision#1:yes/end#1",
+          "from": "regionReport/activity:renderRegion#1",
+          "to": "regionReport/decision#1:yes/end#1",
+          "kind": "flow"
+        }
+      ],
+      "handlers": []
+    }
+  ],
+  "diagnostics": []
+}

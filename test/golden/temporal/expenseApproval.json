@@ -1,0 +1,655 @@
+{
+  "irVersion": "1.0",
+  "generator": {
+    "name": "workflow-steps",
+    "version": "0.1.0"
+  },
+  "workflows": [
+    {
+      "name": "expenseApproval",
+      "loc": {
+        "file": "approval.ts",
+        "line": 15,
+        "endLine": 47
+      },
+      "body": [
+        "expenseApproval/start",
+        "expenseApproval/activity:requestApproval#1",
+        "expenseApproval/wait#1",
+        "expenseApproval/decision#1"
+      ],
+      "nodes": [
+        {
+          "id": "expenseApproval/start",
+          "kind": "start",
+          "label": "Start",
+          "labelSource": "derived",
+          "detail": "expenseApproval",
+          "loc": {
+            "file": "approval.ts",
+            "line": 15,
+            "endLine": 47
+          }
+        },
+        {
+          "id": "expenseApproval/activity:requestApproval#1",
+          "kind": "activity",
+          "label": "Request approval",
+          "labelSource": "derived",
+          "detail": "activity · requestApproval",
+          "name": "requestApproval",
+          "loc": {
+            "file": "approval.ts",
+            "line": 21,
+            "endLine": 21
+          },
+          "sites": [
+            {
+              "file": "approval.ts",
+              "pos": 1042,
+              "end": 1087,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/wait#1",
+          "kind": "wait",
+          "subtype": "condition",
+          "label": "Wait for decide",
+          "labelSource": "derived",
+          "detail": "signal decide · up to 2 days",
+          "durationMs": 172800000,
+          "timeout": true,
+          "waitsFor": [
+            "decide"
+          ],
+          "loc": {
+            "file": "approval.ts",
+            "line": 23,
+            "endLine": 23
+          },
+          "sites": [
+            {
+              "file": "approval.ts",
+              "pos": 1118,
+              "end": 1167,
+              "via": []
+            }
+          ],
+          "arms": [
+            {
+              "id": "received",
+              "label": "received"
+            },
+            {
+              "id": "timeout",
+              "label": "timed out",
+              "region": "expenseApproval/wait#1:timeout"
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/activity:remindApprover#1",
+          "kind": "activity",
+          "label": "Remind approver",
+          "labelSource": "derived",
+          "detail": "activity · remindApprover",
+          "name": "remindApprover",
+          "region": "expenseApproval/wait#1:timeout",
+          "loc": {
+            "file": "approval.ts",
+            "line": 25,
+            "endLine": 25
+          },
+          "sites": [
+            {
+              "file": "approval.ts",
+              "pos": 1201,
+              "end": 1245,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/wait#1:timeout/wait#1",
+          "kind": "wait",
+          "subtype": "condition",
+          "label": "Wait for decide",
+          "labelSource": "derived",
+          "detail": "signal decide · up to 5 days",
+          "durationMs": 432000000,
+          "timeout": true,
+          "waitsFor": [
+            "decide"
+          ],
+          "region": "expenseApproval/wait#1:timeout",
+          "loc": {
+            "file": "approval.ts",
+            "line": 26,
+            "endLine": 26
+          },
+          "sites": [
+            {
+              "file": "approval.ts",
+              "pos": 1278,
+              "end": 1327,
+              "via": []
+            }
+          ],
+          "arms": [
+            {
+              "id": "received",
+              "label": "received"
+            },
+            {
+              "id": "timeout",
+              "label": "timed out",
+              "region": "expenseApproval/wait#1:timeout/wait#1:timeout"
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/activity:escalateToFinance#1",
+          "kind": "activity",
+          "label": "Escalate to finance",
+          "labelSource": "derived",
+          "detail": "activity · escalateToFinance",
+          "name": "escalateToFinance",
+          "region": "expenseApproval/wait#1:timeout/wait#1:timeout",
+          "loc": {
+            "file": "approval.ts",
+            "line": 28,
+            "endLine": 28
+          },
+          "sites": [
+            {
+              "file": "approval.ts",
+              "pos": 1366,
+              "end": 1395,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/wait#1:timeout/wait#1:timeout/wait#1",
+          "kind": "wait",
+          "subtype": "condition",
+          "label": "Wait for decide",
+          "labelSource": "derived",
+          "detail": "signal decide",
+          "waitsFor": [
+            "decide"
+          ],
+          "region": "expenseApproval/wait#1:timeout/wait#1:timeout",
+          "loc": {
+            "file": "approval.ts",
+            "line": 29,
+            "endLine": 29
+          },
+          "sites": [
+            {
+              "file": "approval.ts",
+              "pos": 1409,
+              "end": 1448,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/decision#1",
+          "kind": "decision",
+          "subtype": "switch",
+          "label": "By verdict",
+          "labelSource": "derived",
+          "detail": "on decision!.verdict",
+          "loc": {
+            "file": "approval.ts",
+            "line": 33,
+            "endLine": 46
+          },
+          "arms": [
+            {
+              "id": "case0",
+              "label": "approve",
+              "region": "expenseApproval/decision#1:case0"
+            },
+            {
+              "id": "case1",
+              "label": "needs-receipt",
+              "region": "expenseApproval/decision#1:case1"
+            },
+            {
+              "id": "case2",
+              "label": "else",
+              "region": "expenseApproval/decision#1:case2"
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/activity:payExpense#1",
+          "kind": "activity",
+          "label": "Pay expense",
+          "labelSource": "derived",
+          "detail": "activity · payExpense",
+          "name": "payExpense",
+          "region": "expenseApproval/decision#1:case0",
+          "loc": {
+            "file": "approval.ts",
+            "line": 35,
+            "endLine": 35
+          },
+          "sites": [
+            {
+              "file": "approval.ts",
+              "pos": 1524,
+              "end": 1546,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/decision#1:case0/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "region": "expenseApproval/decision#1:case0",
+          "loc": {
+            "file": "approval.ts",
+            "line": 33,
+            "endLine": 46
+          }
+        },
+        {
+          "id": "expenseApproval/decision#1:case1/race#1:1/wait#1",
+          "kind": "wait",
+          "subtype": "trigger",
+          "label": "Wait for receipt",
+          "labelSource": "derived",
+          "detail": "a Trigger resolved elsewhere in the workflow",
+          "region": "expenseApproval/decision#1:case1/race#1:1",
+          "loc": {
+            "file": "approval.ts",
+            "line": 39,
+            "endLine": 39
+          },
+          "sites": [
+            {
+              "file": "approval.ts",
+              "pos": 1677,
+              "end": 1684,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/decision#1:case1/race#1:2/timer#1",
+          "kind": "timer",
+          "label": "Wait 14 days",
+          "labelSource": "derived",
+          "detail": "durable timer",
+          "durationMs": 1209600000,
+          "region": "expenseApproval/decision#1:case1/race#1:2",
+          "loc": {
+            "file": "approval.ts",
+            "line": 39,
+            "endLine": 39
+          },
+          "sites": [
+            {
+              "file": "approval.ts",
+              "pos": 1686,
+              "end": 1702,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/activity:payExpense#2",
+          "kind": "activity",
+          "label": "Pay expense",
+          "labelSource": "derived",
+          "detail": "activity · payExpense",
+          "name": "payExpense",
+          "region": "expenseApproval/decision#1:case1",
+          "loc": {
+            "file": "approval.ts",
+            "line": 40,
+            "endLine": 40
+          },
+          "sites": [
+            {
+              "file": "approval.ts",
+              "pos": 1718,
+              "end": 1740,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/decision#1:case1/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "region": "expenseApproval/decision#1:case1",
+          "loc": {
+            "file": "approval.ts",
+            "line": 33,
+            "endLine": 46
+          }
+        },
+        {
+          "id": "expenseApproval/activity:rejectExpense#1",
+          "kind": "activity",
+          "label": "Reject expense",
+          "labelSource": "derived",
+          "detail": "activity · rejectExpense",
+          "name": "rejectExpense",
+          "region": "expenseApproval/decision#1:case2",
+          "loc": {
+            "file": "approval.ts",
+            "line": 44,
+            "endLine": 44
+          },
+          "sites": [
+            {
+              "file": "approval.ts",
+              "pos": 1808,
+              "end": 1872,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "expenseApproval/decision#1:case2/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "region": "expenseApproval/decision#1:case2",
+          "loc": {
+            "file": "approval.ts",
+            "line": 33,
+            "endLine": 46
+          }
+        }
+      ],
+      "regions": [
+        {
+          "id": "expenseApproval/wait#1:timeout",
+          "kind": "arm",
+          "label": "timed out",
+          "children": [
+            "expenseApproval/activity:remindApprover#1",
+            "expenseApproval/wait#1:timeout/wait#1"
+          ],
+          "of": "expenseApproval/wait#1",
+          "loc": {
+            "file": "approval.ts",
+            "line": 23,
+            "endLine": 23
+          }
+        },
+        {
+          "id": "expenseApproval/wait#1:timeout/wait#1:timeout",
+          "kind": "arm",
+          "label": "timed out",
+          "parent": "expenseApproval/wait#1:timeout",
+          "children": [
+            "expenseApproval/activity:escalateToFinance#1",
+            "expenseApproval/wait#1:timeout/wait#1:timeout/wait#1"
+          ],
+          "of": "expenseApproval/wait#1:timeout/wait#1",
+          "loc": {
+            "file": "approval.ts",
+            "line": 26,
+            "endLine": 26
+          }
+        },
+        {
+          "id": "expenseApproval/decision#1:case0",
+          "kind": "arm",
+          "label": "approve",
+          "children": [
+            "expenseApproval/activity:payExpense#1",
+            "expenseApproval/decision#1:case0/end#1"
+          ],
+          "of": "expenseApproval/decision#1",
+          "loc": {
+            "file": "approval.ts",
+            "line": 33,
+            "endLine": 46
+          }
+        },
+        {
+          "id": "expenseApproval/decision#1:case1",
+          "kind": "arm",
+          "label": "needs-receipt",
+          "children": [
+            "expenseApproval/decision#1:case1/race#1",
+            "expenseApproval/activity:payExpense#2",
+            "expenseApproval/decision#1:case1/end#1"
+          ],
+          "of": "expenseApproval/decision#1",
+          "loc": {
+            "file": "approval.ts",
+            "line": 33,
+            "endLine": 46
+          }
+        },
+        {
+          "id": "expenseApproval/decision#1:case1/race#1",
+          "kind": "race",
+          "label": "The approver wants the receipt before paying",
+          "detail": "2 branches",
+          "parent": "expenseApproval/decision#1:case1",
+          "children": [
+            "expenseApproval/decision#1:case1/race#1:1",
+            "expenseApproval/decision#1:case1/race#1:2"
+          ],
+          "loc": {
+            "file": "approval.ts",
+            "line": 39,
+            "endLine": 39
+          }
+        },
+        {
+          "id": "expenseApproval/decision#1:case1/race#1:1",
+          "kind": "arm",
+          "label": "branch 1",
+          "parent": "expenseApproval/decision#1:case1/race#1",
+          "children": [
+            "expenseApproval/decision#1:case1/race#1:1/wait#1"
+          ],
+          "of": "expenseApproval/decision#1:case1/race#1",
+          "loc": {
+            "file": "approval.ts",
+            "line": 39,
+            "endLine": 39
+          }
+        },
+        {
+          "id": "expenseApproval/decision#1:case1/race#1:2",
+          "kind": "arm",
+          "label": "branch 2",
+          "parent": "expenseApproval/decision#1:case1/race#1",
+          "children": [
+            "expenseApproval/decision#1:case1/race#1:2/timer#1"
+          ],
+          "of": "expenseApproval/decision#1:case1/race#1",
+          "loc": {
+            "file": "approval.ts",
+            "line": 39,
+            "endLine": 39
+          }
+        },
+        {
+          "id": "expenseApproval/decision#1:case2",
+          "kind": "arm",
+          "label": "else",
+          "children": [
+            "expenseApproval/activity:rejectExpense#1",
+            "expenseApproval/decision#1:case2/end#1"
+          ],
+          "of": "expenseApproval/decision#1",
+          "loc": {
+            "file": "approval.ts",
+            "line": 33,
+            "endLine": 46
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "expenseApproval/start->expenseApproval/activity:requestApproval#1",
+          "from": "expenseApproval/start",
+          "to": "expenseApproval/activity:requestApproval#1",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/activity:requestApproval#1->expenseApproval/wait#1",
+          "from": "expenseApproval/activity:requestApproval#1",
+          "to": "expenseApproval/wait#1",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/wait#1->expenseApproval/activity:remindApprover#1:timeout",
+          "from": "expenseApproval/wait#1",
+          "to": "expenseApproval/activity:remindApprover#1",
+          "arm": "timeout",
+          "label": "timed out",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/wait#1->expenseApproval/decision#1:received",
+          "from": "expenseApproval/wait#1",
+          "to": "expenseApproval/decision#1",
+          "arm": "received",
+          "label": "received",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/activity:remindApprover#1->expenseApproval/wait#1:timeout/wait#1",
+          "from": "expenseApproval/activity:remindApprover#1",
+          "to": "expenseApproval/wait#1:timeout/wait#1",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/wait#1:timeout/wait#1->expenseApproval/activity:escalateToFinance#1:timeout",
+          "from": "expenseApproval/wait#1:timeout/wait#1",
+          "to": "expenseApproval/activity:escalateToFinance#1",
+          "arm": "timeout",
+          "label": "timed out",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/wait#1:timeout/wait#1->expenseApproval/decision#1:received",
+          "from": "expenseApproval/wait#1:timeout/wait#1",
+          "to": "expenseApproval/decision#1",
+          "arm": "received",
+          "label": "received",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/activity:escalateToFinance#1->expenseApproval/wait#1:timeout/wait#1:timeout/wait#1",
+          "from": "expenseApproval/activity:escalateToFinance#1",
+          "to": "expenseApproval/wait#1:timeout/wait#1:timeout/wait#1",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/wait#1:timeout/wait#1:timeout/wait#1->expenseApproval/decision#1",
+          "from": "expenseApproval/wait#1:timeout/wait#1:timeout/wait#1",
+          "to": "expenseApproval/decision#1",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/decision#1->expenseApproval/activity:payExpense#1:case0",
+          "from": "expenseApproval/decision#1",
+          "to": "expenseApproval/activity:payExpense#1",
+          "arm": "case0",
+          "label": "approve",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/decision#1->expenseApproval/decision#1:case1/race#1:1/wait#1:case1",
+          "from": "expenseApproval/decision#1",
+          "to": "expenseApproval/decision#1:case1/race#1:1/wait#1",
+          "arm": "case1",
+          "label": "needs-receipt",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/decision#1->expenseApproval/decision#1:case1/race#1:2/timer#1:case1",
+          "from": "expenseApproval/decision#1",
+          "to": "expenseApproval/decision#1:case1/race#1:2/timer#1",
+          "arm": "case1",
+          "label": "needs-receipt",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/decision#1->expenseApproval/activity:rejectExpense#1:case2",
+          "from": "expenseApproval/decision#1",
+          "to": "expenseApproval/activity:rejectExpense#1",
+          "arm": "case2",
+          "label": "else",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/activity:payExpense#1->expenseApproval/decision#1:case0/end#1",
+          "from": "expenseApproval/activity:payExpense#1",
+          "to": "expenseApproval/decision#1:case0/end#1",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/decision#1:case1/race#1:1/wait#1->expenseApproval/activity:payExpense#2",
+          "from": "expenseApproval/decision#1:case1/race#1:1/wait#1",
+          "to": "expenseApproval/activity:payExpense#2",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/decision#1:case1/race#1:2/timer#1->expenseApproval/activity:payExpense#2",
+          "from": "expenseApproval/decision#1:case1/race#1:2/timer#1",
+          "to": "expenseApproval/activity:payExpense#2",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/activity:payExpense#2->expenseApproval/decision#1:case1/end#1",
+          "from": "expenseApproval/activity:payExpense#2",
+          "to": "expenseApproval/decision#1:case1/end#1",
+          "kind": "flow"
+        },
+        {
+          "id": "expenseApproval/activity:rejectExpense#1->expenseApproval/decision#1:case2/end#1",
+          "from": "expenseApproval/activity:rejectExpense#1",
+          "to": "expenseApproval/decision#1:case2/end#1",
+          "kind": "flow"
+        }
+      ],
+      "handlers": [
+        {
+          "id": "expenseApproval/handler:signal:decide",
+          "kind": "signal",
+          "name": "decide",
+          "loc": {
+            "file": "approval.ts",
+            "line": 18,
+            "endLine": 18
+          }
+        },
+        {
+          "id": "expenseApproval/handler:signal:receiptUploaded",
+          "kind": "signal",
+          "name": "receiptUploaded",
+          "loc": {
+            "file": "approval.ts",
+            "line": 19,
+            "endLine": 19
+          }
+        }
+      ]
+    }
+  ],
+  "diagnostics": []
+}

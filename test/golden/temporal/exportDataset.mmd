@@ -1,0 +1,41 @@
+flowchart TD
+  n1(["Start"])
+  n2["Read feature flag"]
+  n3["Start export"]
+  subgraph r1["Compensated on failure"]
+    subgraph r2["While attempt under 60"]
+      n4["Is the export finished?"]
+      n5{"By status"}
+      n6["Download export"]
+      n7{"Hook set?"}
+      n8["? Activity chosen at run time"]:::unknown
+      n9["? Audit trail"]:::unknown
+      n10(["End"])
+      n11{{"Wait a while"}}
+    end
+  end
+  subgraph r3["If a step fails"]
+    n12{"Is cancellation?"}
+    subgraph r4["Runs even if cancelled"]
+      n13["Cancel export"]
+    end
+    n14{"Verbose set?"}
+    n15["Notify support"]
+  end
+  n1 --> n2
+  n2 --> n3
+  n3 --> n4
+  n4 --> n5
+  n5 -->|"done"| n6
+  n5 -->|"else"| n11
+  n6 --> n7
+  n7 -->|"yes"| n8
+  n7 -->|"no"| n9
+  n8 --> n9
+  n9 --> n10
+  n12 -->|"yes"| n13
+  n12 -->|"no"| n14
+  n13 --> n14
+  n14 -->|"yes"| n15
+  r1 -.->|"on failure"| r3
+  classDef unknown stroke-dasharray: 4 3

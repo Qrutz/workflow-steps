@@ -1,0 +1,11 @@
+flowchart TD
+  n1(["Start"])
+  n2{"Total over 1000?"}
+  n3{"Ok?"}
+  n4(["End"])
+  n5{{"Wait 10 minutes"}}
+  n1 --> n2
+  n2 -->|"yes"| n3
+  n2 -->|"no"| n5
+  n3 -->|"no"| n4
+  n3 -->|"yes"| n5

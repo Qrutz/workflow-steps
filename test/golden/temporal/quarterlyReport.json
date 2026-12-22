@@ -1,0 +1,461 @@
+{
+  "irVersion": "1.0",
+  "generator": {
+    "name": "workflow-steps",
+    "version": "0.1.0"
+  },
+  "workflows": [
+    {
+      "name": "quarterlyReport",
+      "title": "Build the quarterly report: fan out over regions, join, publish",
+      "loc": {
+        "file": "fan-out.ts",
+        "line": 12,
+        "endLine": 39
+      },
+      "body": [
+        "quarterlyReport/start",
+        "quarterlyReport/activity:listRegions#1",
+        "quarterlyReport/parallel#1",
+        "quarterlyReport/child:archiveReport#1",
+        "quarterlyReport/parallel#2",
+        "quarterlyReport/activity:publishReport#1",
+        "quarterlyReport/decision#1",
+        "quarterlyReport/try#1",
+        "quarterlyReport/compensation#1"
+      ],
+      "nodes": [
+        {
+          "id": "quarterlyReport/start",
+          "kind": "start",
+          "label": "Start",
+          "labelSource": "derived",
+          "detail": "quarterlyReport",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 12,
+            "endLine": 39
+          }
+        },
+        {
+          "id": "quarterlyReport/activity:listRegions#1",
+          "kind": "activity",
+          "label": "List regions",
+          "labelSource": "derived",
+          "detail": "activity · listRegions",
+          "name": "listRegions",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 13,
+            "endLine": 13
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 774,
+              "end": 787,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "quarterlyReport/child:regionReport#1",
+          "kind": "child",
+          "subtype": "execute",
+          "label": "Run region report",
+          "labelSource": "derived",
+          "detail": "child workflow regionReport",
+          "name": "regionReport",
+          "region": "quarterlyReport/parallel#1",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 16,
+            "endLine": 16
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 853,
+              "end": 951,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "quarterlyReport/child:archiveReport#1",
+          "kind": "child",
+          "subtype": "start",
+          "label": "Start archive report",
+          "labelSource": "derived",
+          "detail": "child workflow archiveReport",
+          "name": "archiveReport",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 20,
+            "endLine": 20
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 1067,
+              "end": 1145,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "quarterlyReport/activity:mergeReports#1",
+          "kind": "activity",
+          "label": "Merge reports",
+          "labelSource": "derived",
+          "detail": "activity · mergeReports",
+          "name": "mergeReports",
+          "region": "quarterlyReport/parallel#2:1",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 22,
+            "endLine": 22
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 1186,
+              "end": 1205,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "quarterlyReport/activity:notifySupport#1",
+          "kind": "activity",
+          "label": "Notify support",
+          "labelSource": "derived",
+          "detail": "activity · notifySupport",
+          "name": "notifySupport",
+          "region": "quarterlyReport/parallel#2:2",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 22,
+            "endLine": 22
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 1207,
+              "end": 1264,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "quarterlyReport/activity:publishReport#1",
+          "kind": "activity",
+          "label": "Publish report",
+          "labelSource": "derived",
+          "detail": "activity · publishReport",
+          "name": "publishReport",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 23,
+            "endLine": 23
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 1276,
+              "end": 1297,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "quarterlyReport/decision#1",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Audit workflow id set?",
+          "labelSource": "derived",
+          "detail": "auditWorkflowId",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 25,
+            "endLine": 25
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes",
+              "region": "quarterlyReport/decision#1:yes"
+            },
+            {
+              "id": "no",
+              "label": "no"
+            }
+          ]
+        },
+        {
+          "id": "quarterlyReport/signal:regionDone#1",
+          "kind": "signal",
+          "subtype": "signal",
+          "label": "Signal region done",
+          "labelSource": "derived",
+          "detail": "signal regionDone → another workflow",
+          "name": "regionDone",
+          "region": "quarterlyReport/decision#1:yes",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 27,
+            "endLine": 27
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 1397,
+              "end": 1436,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "quarterlyReport/try#1/scope#1/wait#1",
+          "kind": "wait",
+          "subtype": "child-result",
+          "label": "Wait for child",
+          "labelSource": "derived",
+          "detail": "child workflow result",
+          "region": "quarterlyReport/try#1/scope#1",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 32,
+            "endLine": 32
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 1531,
+              "end": 1547,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "quarterlyReport/signal:cancel#1",
+          "kind": "signal",
+          "subtype": "cancel",
+          "label": "Cancel workflow",
+          "labelSource": "derived",
+          "detail": "cancel another workflow",
+          "region": "quarterlyReport/compensation#1",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 36,
+            "endLine": 36
+          },
+          "sites": [
+            {
+              "file": "fan-out.ts",
+              "pos": 1626,
+              "end": 1680,
+              "via": []
+            }
+          ]
+        }
+      ],
+      "regions": [
+        {
+          "id": "quarterlyReport/parallel#1",
+          "kind": "parallel",
+          "subtype": "each",
+          "label": "For each region, in parallel",
+          "detail": "regions",
+          "children": [
+            "quarterlyReport/child:regionReport#1"
+          ],
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 15,
+            "endLine": 17
+          }
+        },
+        {
+          "id": "quarterlyReport/parallel#2",
+          "kind": "parallel",
+          "label": "In parallel",
+          "detail": "2 branches",
+          "children": [
+            "quarterlyReport/parallel#2:1",
+            "quarterlyReport/parallel#2:2"
+          ],
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 22,
+            "endLine": 22
+          }
+        },
+        {
+          "id": "quarterlyReport/parallel#2:1",
+          "kind": "arm",
+          "label": "branch 1",
+          "parent": "quarterlyReport/parallel#2",
+          "children": [
+            "quarterlyReport/activity:mergeReports#1"
+          ],
+          "of": "quarterlyReport/parallel#2",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 22,
+            "endLine": 22
+          }
+        },
+        {
+          "id": "quarterlyReport/parallel#2:2",
+          "kind": "arm",
+          "label": "branch 2",
+          "parent": "quarterlyReport/parallel#2",
+          "children": [
+            "quarterlyReport/activity:notifySupport#1"
+          ],
+          "of": "quarterlyReport/parallel#2",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 22,
+            "endLine": 22
+          }
+        },
+        {
+          "id": "quarterlyReport/decision#1:yes",
+          "kind": "arm",
+          "label": "yes",
+          "children": [
+            "quarterlyReport/signal:regionDone#1"
+          ],
+          "of": "quarterlyReport/decision#1",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 25,
+            "endLine": 25
+          }
+        },
+        {
+          "id": "quarterlyReport/try#1",
+          "kind": "try",
+          "label": "Undone if cancelled",
+          "detail": "the steps the catch block guards",
+          "children": [
+            "quarterlyReport/try#1/scope#1"
+          ],
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 30,
+            "endLine": 34
+          }
+        },
+        {
+          "id": "quarterlyReport/try#1/scope#1",
+          "kind": "scope",
+          "subtype": "with-timeout",
+          "label": "Within 10 minutes",
+          "detail": "cancelled when the time is up",
+          "parent": "quarterlyReport/try#1",
+          "children": [
+            "quarterlyReport/try#1/scope#1/wait#1"
+          ],
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 31,
+            "endLine": 33
+          }
+        },
+        {
+          "id": "quarterlyReport/compensation#1",
+          "kind": "compensation",
+          "subtype": "on-cancel",
+          "label": "If the run is cancelled",
+          "detail": "compensation, runs even when cancelled",
+          "children": [
+            "quarterlyReport/signal:cancel#1"
+          ],
+          "of": "quarterlyReport/try#1",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 34,
+            "endLine": 37
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "quarterlyReport/start->quarterlyReport/activity:listRegions#1",
+          "from": "quarterlyReport/start",
+          "to": "quarterlyReport/activity:listRegions#1",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/activity:listRegions#1->quarterlyReport/child:regionReport#1",
+          "from": "quarterlyReport/activity:listRegions#1",
+          "to": "quarterlyReport/child:regionReport#1",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/child:regionReport#1->quarterlyReport/child:archiveReport#1",
+          "from": "quarterlyReport/child:regionReport#1",
+          "to": "quarterlyReport/child:archiveReport#1",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/child:archiveReport#1->quarterlyReport/activity:mergeReports#1",
+          "from": "quarterlyReport/child:archiveReport#1",
+          "to": "quarterlyReport/activity:mergeReports#1",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/child:archiveReport#1->quarterlyReport/activity:notifySupport#1",
+          "from": "quarterlyReport/child:archiveReport#1",
+          "to": "quarterlyReport/activity:notifySupport#1",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/activity:mergeReports#1->quarterlyReport/activity:publishReport#1",
+          "from": "quarterlyReport/activity:mergeReports#1",
+          "to": "quarterlyReport/activity:publishReport#1",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/activity:notifySupport#1->quarterlyReport/activity:publishReport#1",
+          "from": "quarterlyReport/activity:notifySupport#1",
+          "to": "quarterlyReport/activity:publishReport#1",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/activity:publishReport#1->quarterlyReport/decision#1",
+          "from": "quarterlyReport/activity:publishReport#1",
+          "to": "quarterlyReport/decision#1",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/decision#1->quarterlyReport/signal:regionDone#1:yes",
+          "from": "quarterlyReport/decision#1",
+          "to": "quarterlyReport/signal:regionDone#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/decision#1->quarterlyReport/try#1/scope#1/wait#1:no",
+          "from": "quarterlyReport/decision#1",
+          "to": "quarterlyReport/try#1/scope#1/wait#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/signal:regionDone#1->quarterlyReport/try#1/scope#1/wait#1",
+          "from": "quarterlyReport/signal:regionDone#1",
+          "to": "quarterlyReport/try#1/scope#1/wait#1",
+          "kind": "flow"
+        }
+      ],
+      "handlers": []
+    }
+  ],
+  "diagnostics": []
+}

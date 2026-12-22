@@ -1,0 +1,41 @@
+flowchart TD
+  n1(["Start"])
+  n2["Request approval"]
+  n3{{"Wait for decide"}}
+  n4["Remind approver"]
+  n5{{"Wait for decide"}}
+  n6["Escalate to finance"]
+  n7{{"Wait for decide"}}
+  n8{"By verdict"}
+  n9["Pay expense"]
+  n10(["End"])
+  subgraph r1["The approver wants the receipt before paying"]
+    n11{{"Wait for receipt"}}
+    n12{{"Wait 14 days"}}
+  end
+  n13["Pay expense"]
+  n14(["End"])
+  n15["Reject expense"]
+  n16(["End"])
+  subgraph msgs["Messages"]
+    h1(["signal decide"])
+    h2(["signal receiptUploaded"])
+  end
+  n1 --> n2
+  n2 --> n3
+  n3 -->|"timed out"| n4
+  n3 -->|"received"| n8
+  n4 --> n5
+  n5 -->|"timed out"| n6
+  n5 -->|"received"| n8
+  n6 --> n7
+  n7 --> n8
+  n8 -->|"approve"| n9
+  n8 -->|"needs-receipt"| n11
+  n8 -->|"needs-receipt"| n12
+  n8 -->|"else"| n15
+  n9 --> n10
+  n11 --> n13
+  n12 --> n13
+  n13 --> n14
+  n15 --> n16

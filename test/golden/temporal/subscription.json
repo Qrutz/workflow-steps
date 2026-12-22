@@ -1,0 +1,837 @@
+{
+  "irVersion": "1.0",
+  "generator": {
+    "name": "workflow-steps",
+    "version": "0.1.0"
+  },
+  "workflows": [
+    {
+      "name": "subscription",
+      "loc": {
+        "file": "subscription.ts",
+        "line": 18,
+        "endLine": 73
+      },
+      "body": [
+        "subscription/start",
+        "subscription/activity:sendWelcomeEmail#1",
+        "subscription/wait#1",
+        "subscription/loop#1",
+        "subscription/scope#1"
+      ],
+      "nodes": [
+        {
+          "id": "subscription/start",
+          "kind": "start",
+          "label": "Start",
+          "labelSource": "derived",
+          "detail": "subscription",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 18,
+            "endLine": 73
+          }
+        },
+        {
+          "id": "subscription/activity:sendWelcomeEmail#1",
+          "kind": "activity",
+          "label": "Send welcome email",
+          "labelSource": "derived",
+          "detail": "activity · sendWelcomeEmail",
+          "name": "sendWelcomeEmail",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 35,
+            "endLine": 35
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 1601,
+              "end": 1633,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "subscription/wait#1",
+          "kind": "wait",
+          "subtype": "condition",
+          "label": "Free trial: ends early when the customer cancels",
+          "labelSource": "comment",
+          "detail": "signal cancel · up to a timeout",
+          "timeout": true,
+          "waitsFor": [
+            "cancel"
+          ],
+          "loc": {
+            "file": "subscription.ts",
+            "line": 38,
+            "endLine": 38
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 1718,
+              "end": 1758,
+              "via": []
+            }
+          ],
+          "arms": [
+            {
+              "id": "received",
+              "label": "received",
+              "region": "subscription/wait#1:received"
+            },
+            {
+              "id": "timeout",
+              "label": "timed out"
+            }
+          ]
+        },
+        {
+          "id": "subscription/activity:sendCancellationEmail#1",
+          "kind": "activity",
+          "label": "Send cancellation email",
+          "labelSource": "derived",
+          "detail": "activity · sendCancellationEmail",
+          "name": "sendCancellationEmail",
+          "region": "subscription/wait#1:received",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 40,
+            "endLine": 40
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 1791,
+              "end": 1828,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "subscription/wait#1:received/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "region": "subscription/wait#1:received",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 39,
+            "endLine": 42
+          }
+        },
+        {
+          "id": "subscription/activity:chargeCustomer#1",
+          "kind": "activity",
+          "label": "Charge this period",
+          "labelSource": "summary",
+          "detail": "activity · chargeCustomer",
+          "name": "chargeCustomer",
+          "summary": "Charge this period",
+          "region": "subscription/loop#1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 45,
+            "endLine": 45
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 1951,
+              "end": 2048,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "subscription/loop#1/decision#1",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Not ok?",
+          "labelSource": "derived",
+          "detail": "not charge.ok",
+          "region": "subscription/loop#1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 46,
+            "endLine": 46
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes",
+              "region": "subscription/loop#1/decision#1:yes"
+            },
+            {
+              "id": "no",
+              "label": "no"
+            }
+          ]
+        },
+        {
+          "id": "subscription/activity:sendPaymentFailedEmail#1",
+          "kind": "activity",
+          "label": "Send payment failed email",
+          "labelSource": "derived",
+          "detail": "activity · sendPaymentFailedEmail",
+          "name": "sendPaymentFailedEmail",
+          "region": "subscription/loop#1/decision#1:yes",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 47,
+            "endLine": 47
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 2084,
+              "end": 2127,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "subscription/loop#1/decision#1:yes/wait#1",
+          "kind": "wait",
+          "subtype": "condition",
+          "label": "Grace period for a new card",
+          "labelSource": "comment",
+          "detail": "signals · up to 7 days",
+          "durationMs": 604800000,
+          "timeout": true,
+          "waitsFor": [
+            "paymentMethodUpdated",
+            "cancel"
+          ],
+          "region": "subscription/loop#1/decision#1:yes",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 50,
+            "endLine": 50
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 2220,
+              "end": 2275,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "subscription/loop#1/decision#1:yes/decision#1",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Not fixed or cancelled?",
+          "labelSource": "derived",
+          "detail": "not fixed or cancelled",
+          "region": "subscription/loop#1/decision#1:yes",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 51,
+            "endLine": 51
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes",
+              "region": "subscription/loop#1/decision#1:yes/decision#1:yes"
+            },
+            {
+              "id": "no",
+              "label": "no"
+            }
+          ]
+        },
+        {
+          "id": "subscription/activity:revokeAccess#1",
+          "kind": "activity",
+          "label": "Revoke access",
+          "labelSource": "derived",
+          "detail": "activity · revokeAccess",
+          "name": "revokeAccess",
+          "region": "subscription/loop#1/decision#1:yes/decision#1:yes",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 52,
+            "endLine": 52
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 2324,
+              "end": 2357,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "subscription/loop#1/decision#1:yes/decision#1:yes/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "region": "subscription/loop#1/decision#1:yes/decision#1:yes",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 51,
+            "endLine": 54
+          }
+        },
+        {
+          "id": "subscription/loop#1/decision#1:yes/end#1",
+          "kind": "end",
+          "subtype": "continue",
+          "label": "Skip",
+          "labelSource": "derived",
+          "region": "subscription/loop#1/decision#1:yes",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 46,
+            "endLine": 56
+          }
+        },
+        {
+          "id": "subscription/loop#1/race#1:1/timer#1",
+          "kind": "timer",
+          "label": "Billing period",
+          "labelSource": "summary",
+          "detail": "durable timer",
+          "summary": "Billing period",
+          "region": "subscription/loop#1/race#1:1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 60,
+            "endLine": 63
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 2561,
+              "end": 2612,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "subscription/loop#1/race#1:2/wait#1",
+          "kind": "wait",
+          "subtype": "condition",
+          "label": "Wait for cancel",
+          "labelSource": "derived",
+          "detail": "signal cancel",
+          "waitsFor": [
+            "cancel"
+          ],
+          "region": "subscription/loop#1/race#1:2",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 60,
+            "endLine": 63
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 2620,
+              "end": 2649,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "subscription/loop#1/decision#2",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Not cancelled?",
+          "labelSource": "derived",
+          "detail": "continue unless cancelled",
+          "region": "subscription/loop#1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 64,
+            "endLine": 64
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes"
+            },
+            {
+              "id": "no",
+              "label": "no",
+              "region": "subscription/loop#1/decision#2:no"
+            }
+          ]
+        },
+        {
+          "id": "subscription/loop#1/decision#2:no/end#1",
+          "kind": "end",
+          "subtype": "break",
+          "label": "Exit loop",
+          "labelSource": "derived",
+          "region": "subscription/loop#1/decision#2:no",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 64,
+            "endLine": 64
+          }
+        },
+        {
+          "id": "subscription/activity:sendRenewalReminder#1",
+          "kind": "activity",
+          "label": "Send renewal reminder",
+          "labelSource": "derived",
+          "detail": "activity · sendRenewalReminder",
+          "name": "sendRenewalReminder",
+          "region": "subscription/loop#1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 65,
+            "endLine": 65
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 2695,
+              "end": 2735,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "subscription/activity:sendCancellationEmail#2",
+          "kind": "activity",
+          "label": "Send cancellation email",
+          "labelSource": "derived",
+          "detail": "activity · sendCancellationEmail",
+          "name": "sendCancellationEmail",
+          "region": "subscription/scope#1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 69,
+            "endLine": 69
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 2810,
+              "end": 2847,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "subscription/activity:revokeAccess#2",
+          "kind": "activity",
+          "label": "Revoke access",
+          "labelSource": "derived",
+          "detail": "activity · revokeAccess",
+          "name": "revokeAccess",
+          "region": "subscription/scope#1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 70,
+            "endLine": 70
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 2859,
+              "end": 2892,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "subscription/handler:update:changePlan/steps/activity:updatePlan#1",
+          "kind": "activity",
+          "label": "The change is durable before the update returns",
+          "labelSource": "comment",
+          "detail": "activity · updatePlan",
+          "name": "updatePlan",
+          "region": "subscription/handler:update:changePlan/steps",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 30,
+            "endLine": 30
+          },
+          "sites": [
+            {
+              "file": "subscription.ts",
+              "pos": 1427,
+              "end": 1464,
+              "via": []
+            }
+          ]
+        }
+      ],
+      "regions": [
+        {
+          "id": "subscription/wait#1:received",
+          "kind": "arm",
+          "label": "received",
+          "children": [
+            "subscription/activity:sendCancellationEmail#1",
+            "subscription/wait#1:received/end#1"
+          ],
+          "of": "subscription/wait#1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 38,
+            "endLine": 38
+          }
+        },
+        {
+          "id": "subscription/loop#1",
+          "kind": "loop",
+          "subtype": "while",
+          "label": "While periods under max periods",
+          "detail": "periods < sub.maxPeriods",
+          "children": [
+            "subscription/activity:chargeCustomer#1",
+            "subscription/loop#1/decision#1",
+            "subscription/loop#1/race#1",
+            "subscription/loop#1/decision#2",
+            "subscription/activity:sendRenewalReminder#1"
+          ],
+          "loc": {
+            "file": "subscription.ts",
+            "line": 44,
+            "endLine": 66
+          }
+        },
+        {
+          "id": "subscription/loop#1/decision#1:yes",
+          "kind": "arm",
+          "label": "yes",
+          "parent": "subscription/loop#1",
+          "children": [
+            "subscription/activity:sendPaymentFailedEmail#1",
+            "subscription/loop#1/decision#1:yes/wait#1",
+            "subscription/loop#1/decision#1:yes/decision#1",
+            "subscription/loop#1/decision#1:yes/end#1"
+          ],
+          "of": "subscription/loop#1/decision#1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 46,
+            "endLine": 46
+          }
+        },
+        {
+          "id": "subscription/loop#1/decision#1:yes/decision#1:yes",
+          "kind": "arm",
+          "label": "yes",
+          "parent": "subscription/loop#1/decision#1:yes",
+          "children": [
+            "subscription/activity:revokeAccess#1",
+            "subscription/loop#1/decision#1:yes/decision#1:yes/end#1"
+          ],
+          "of": "subscription/loop#1/decision#1:yes/decision#1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 51,
+            "endLine": 51
+          }
+        },
+        {
+          "id": "subscription/loop#1/race#1",
+          "kind": "race",
+          "label": "First to finish",
+          "detail": "2 branches",
+          "parent": "subscription/loop#1",
+          "children": [
+            "subscription/loop#1/race#1:1",
+            "subscription/loop#1/race#1:2"
+          ],
+          "loc": {
+            "file": "subscription.ts",
+            "line": 60,
+            "endLine": 63
+          }
+        },
+        {
+          "id": "subscription/loop#1/race#1:1",
+          "kind": "arm",
+          "label": "branch 1",
+          "parent": "subscription/loop#1/race#1",
+          "children": [
+            "subscription/loop#1/race#1:1/timer#1"
+          ],
+          "of": "subscription/loop#1/race#1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 60,
+            "endLine": 63
+          }
+        },
+        {
+          "id": "subscription/loop#1/race#1:2",
+          "kind": "arm",
+          "label": "branch 2",
+          "parent": "subscription/loop#1/race#1",
+          "children": [
+            "subscription/loop#1/race#1:2/wait#1"
+          ],
+          "of": "subscription/loop#1/race#1",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 60,
+            "endLine": 63
+          }
+        },
+        {
+          "id": "subscription/loop#1/decision#2:no",
+          "kind": "arm",
+          "label": "no",
+          "parent": "subscription/loop#1",
+          "children": [
+            "subscription/loop#1/decision#2:no/end#1"
+          ],
+          "of": "subscription/loop#1/decision#2",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 64,
+            "endLine": 64
+          }
+        },
+        {
+          "id": "subscription/scope#1",
+          "kind": "scope",
+          "subtype": "non-cancellable",
+          "label": "Runs even if cancelled",
+          "detail": "non-cancellable scope",
+          "children": [
+            "subscription/activity:sendCancellationEmail#2",
+            "subscription/activity:revokeAccess#2"
+          ],
+          "loc": {
+            "file": "subscription.ts",
+            "line": 68,
+            "endLine": 71
+          }
+        },
+        {
+          "id": "subscription/handler:update:changePlan/steps",
+          "kind": "handler",
+          "subtype": "update",
+          "label": "When told change plan",
+          "detail": "update handler: runs beside the flow, each time it is sent",
+          "children": [
+            "subscription/handler:update:changePlan/steps/activity:updatePlan#1"
+          ],
+          "of": "subscription/handler:update:changePlan",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 28,
+            "endLine": 33
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "subscription/start->subscription/activity:sendWelcomeEmail#1",
+          "from": "subscription/start",
+          "to": "subscription/activity:sendWelcomeEmail#1",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/activity:sendWelcomeEmail#1->subscription/wait#1",
+          "from": "subscription/activity:sendWelcomeEmail#1",
+          "to": "subscription/wait#1",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/wait#1->subscription/activity:sendCancellationEmail#1:received",
+          "from": "subscription/wait#1",
+          "to": "subscription/activity:sendCancellationEmail#1",
+          "arm": "received",
+          "label": "received",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/wait#1->subscription/activity:chargeCustomer#1:timeout",
+          "from": "subscription/wait#1",
+          "to": "subscription/activity:chargeCustomer#1",
+          "arm": "timeout",
+          "label": "timed out",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/activity:sendCancellationEmail#1->subscription/wait#1:received/end#1",
+          "from": "subscription/activity:sendCancellationEmail#1",
+          "to": "subscription/wait#1:received/end#1",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/activity:chargeCustomer#1->subscription/loop#1/decision#1",
+          "from": "subscription/activity:chargeCustomer#1",
+          "to": "subscription/loop#1/decision#1",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/loop#1/decision#1->subscription/activity:sendPaymentFailedEmail#1:yes",
+          "from": "subscription/loop#1/decision#1",
+          "to": "subscription/activity:sendPaymentFailedEmail#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/loop#1/decision#1->subscription/loop#1/race#1:1/timer#1:no",
+          "from": "subscription/loop#1/decision#1",
+          "to": "subscription/loop#1/race#1:1/timer#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/loop#1/decision#1->subscription/loop#1/race#1:2/wait#1:no",
+          "from": "subscription/loop#1/decision#1",
+          "to": "subscription/loop#1/race#1:2/wait#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/activity:sendPaymentFailedEmail#1->subscription/loop#1/decision#1:yes/wait#1",
+          "from": "subscription/activity:sendPaymentFailedEmail#1",
+          "to": "subscription/loop#1/decision#1:yes/wait#1",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/loop#1/decision#1:yes/wait#1->subscription/loop#1/decision#1:yes/decision#1",
+          "from": "subscription/loop#1/decision#1:yes/wait#1",
+          "to": "subscription/loop#1/decision#1:yes/decision#1",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/loop#1/decision#1:yes/decision#1->subscription/activity:revokeAccess#1:yes",
+          "from": "subscription/loop#1/decision#1:yes/decision#1",
+          "to": "subscription/activity:revokeAccess#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/loop#1/decision#1:yes/decision#1->subscription/loop#1/decision#1:yes/end#1:no",
+          "from": "subscription/loop#1/decision#1:yes/decision#1",
+          "to": "subscription/loop#1/decision#1:yes/end#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/activity:revokeAccess#1->subscription/loop#1/decision#1:yes/decision#1:yes/end#1",
+          "from": "subscription/activity:revokeAccess#1",
+          "to": "subscription/loop#1/decision#1:yes/decision#1:yes/end#1",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/loop#1/race#1:1/timer#1->subscription/loop#1/decision#2",
+          "from": "subscription/loop#1/race#1:1/timer#1",
+          "to": "subscription/loop#1/decision#2",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/loop#1/race#1:2/wait#1->subscription/loop#1/decision#2",
+          "from": "subscription/loop#1/race#1:2/wait#1",
+          "to": "subscription/loop#1/decision#2",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/loop#1/decision#2->subscription/loop#1/decision#2:no/end#1:no",
+          "from": "subscription/loop#1/decision#2",
+          "to": "subscription/loop#1/decision#2:no/end#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/loop#1/decision#2->subscription/activity:sendRenewalReminder#1:yes",
+          "from": "subscription/loop#1/decision#2",
+          "to": "subscription/activity:sendRenewalReminder#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/loop#1/decision#2:no/end#1->subscription/activity:sendCancellationEmail#2",
+          "from": "subscription/loop#1/decision#2:no/end#1",
+          "to": "subscription/activity:sendCancellationEmail#2",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/activity:sendRenewalReminder#1->subscription/activity:sendCancellationEmail#2",
+          "from": "subscription/activity:sendRenewalReminder#1",
+          "to": "subscription/activity:sendCancellationEmail#2",
+          "kind": "flow"
+        },
+        {
+          "id": "subscription/activity:sendCancellationEmail#2->subscription/activity:revokeAccess#2",
+          "from": "subscription/activity:sendCancellationEmail#2",
+          "to": "subscription/activity:revokeAccess#2",
+          "kind": "flow"
+        }
+      ],
+      "handlers": [
+        {
+          "id": "subscription/handler:signal:cancel",
+          "kind": "signal",
+          "name": "cancel",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 24,
+            "endLine": 24
+          }
+        },
+        {
+          "id": "subscription/handler:signal:paymentMethodUpdated",
+          "kind": "signal",
+          "name": "paymentMethodUpdated",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 25,
+            "endLine": 25
+          }
+        },
+        {
+          "id": "subscription/handler:query:plan",
+          "kind": "query",
+          "name": "plan",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 26,
+            "endLine": 26
+          }
+        },
+        {
+          "id": "subscription/handler:query:periodsBilled",
+          "kind": "query",
+          "name": "periodsBilled",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 27,
+            "endLine": 27
+          }
+        },
+        {
+          "id": "subscription/handler:update:changePlan",
+          "kind": "update",
+          "name": "changePlan",
+          "loc": {
+            "file": "subscription.ts",
+            "line": 28,
+            "endLine": 33
+          },
+          "region": "subscription/handler:update:changePlan/steps"
+        }
+      ]
+    }
+  ],
+  "diagnostics": []
+}

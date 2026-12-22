@@ -1,0 +1,16 @@
+flowchart TD
+  n1(["Start"])
+  n2["Collect figures"]
+  n3{"No figures?"}
+  n4{{"Wait 1 day"}}
+  n5["Collect figures"]
+  n6["Render region"]
+  n7(["End"])
+  n8["Render region"]
+  n1 --> n2
+  n2 --> n3
+  n3 -->|"yes"| n4
+  n3 -->|"no"| n8
+  n4 --> n5
+  n5 --> n6
+  n6 --> n7

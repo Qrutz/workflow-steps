@@ -1,0 +1,602 @@
+{
+  "irVersion": "1.0",
+  "generator": {
+    "name": "workflow-steps",
+    "version": "0.1.0"
+  },
+  "workflows": [
+    {
+      "name": "exportDataset",
+      "loc": {
+        "file": "polling.ts",
+        "line": 18,
+        "endLine": 46
+      },
+      "body": [
+        "exportDataset/start",
+        "exportDataset/activity:readFeatureFlag#1",
+        "exportDataset/activity:startExport#1",
+        "exportDataset/try#1",
+        "exportDataset/compensation#1"
+      ],
+      "nodes": [
+        {
+          "id": "exportDataset/start",
+          "kind": "start",
+          "label": "Start",
+          "labelSource": "derived",
+          "detail": "exportDataset",
+          "loc": {
+            "file": "polling.ts",
+            "line": 18,
+            "endLine": 46
+          }
+        },
+        {
+          "id": "exportDataset/activity:readFeatureFlag#1",
+          "kind": "activity",
+          "subtype": "local",
+          "label": "Read feature flag",
+          "labelSource": "derived",
+          "detail": "local activity · readFeatureFlag",
+          "name": "readFeatureFlag",
+          "loc": {
+            "file": "polling.ts",
+            "line": 19,
+            "endLine": 19
+          },
+          "sites": [
+            {
+              "file": "polling.ts",
+              "pos": 865,
+              "end": 905,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/activity:startExport#1",
+          "kind": "activity",
+          "label": "Start export",
+          "labelSource": "derived",
+          "detail": "activity · startExport",
+          "name": "startExport",
+          "loc": {
+            "file": "polling.ts",
+            "line": 20,
+            "endLine": 20
+          },
+          "sites": [
+            {
+              "file": "polling.ts",
+              "pos": 929,
+              "end": 958,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/activity:getExportStatus#1",
+          "kind": "activity",
+          "label": "Is the export finished?",
+          "labelSource": "comment",
+          "detail": "activity · getExportStatus",
+          "name": "getExportStatus",
+          "region": "exportDataset/try#1/loop#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 25,
+            "endLine": 25
+          },
+          "sites": [
+            {
+              "file": "polling.ts",
+              "pos": 1089,
+              "end": 1118,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1",
+          "kind": "decision",
+          "subtype": "switch",
+          "label": "By status",
+          "labelSource": "derived",
+          "detail": "on status",
+          "region": "exportDataset/try#1/loop#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 26,
+            "endLine": 26
+          },
+          "arms": [
+            {
+              "id": "case0",
+              "label": "done",
+              "region": "exportDataset/try#1/loop#1/decision#1:case0"
+            },
+            {
+              "id": "case1",
+              "label": "failed"
+            },
+            {
+              "id": "else",
+              "label": "else"
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/activity:downloadExport#1",
+          "kind": "activity",
+          "label": "Download export",
+          "labelSource": "derived",
+          "detail": "activity · downloadExport",
+          "name": "downloadExport",
+          "region": "exportDataset/try#1/loop#1/decision#1:case0",
+          "loc": {
+            "file": "polling.ts",
+            "line": 27,
+            "endLine": 27
+          },
+          "sites": [
+            {
+              "file": "polling.ts",
+              "pos": 1177,
+              "end": 1205,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1:case0/decision#1",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Hook set?",
+          "labelSource": "derived",
+          "detail": "hook",
+          "region": "exportDataset/try#1/loop#1/decision#1:case0",
+          "loc": {
+            "file": "polling.ts",
+            "line": 28,
+            "endLine": 28
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes",
+              "region": "exportDataset/try#1/loop#1/decision#1:case0/decision#1:yes"
+            },
+            {
+              "id": "no",
+              "label": "no"
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1:case0/decision#1:yes/unknown#1",
+          "kind": "unknown",
+          "label": "Activity chosen at run time",
+          "labelSource": "derived",
+          "detail": "(remote as Record<string, (...args: unknown[]) => Promise<unknown>>)[hook]: the activity …",
+          "unknown": {
+            "code": "computed-name",
+            "message": "the activity name is computed at run time"
+          },
+          "region": "exportDataset/try#1/loop#1/decision#1:case0/decision#1:yes",
+          "loc": {
+            "file": "polling.ts",
+            "line": 30,
+            "endLine": 30
+          },
+          "sites": [
+            {
+              "file": "polling.ts",
+              "pos": 1331,
+              "end": 1410,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1:case0/unknown#1",
+          "kind": "unknown",
+          "label": "Audit trail",
+          "labelSource": "derived",
+          "detail": "imported from ./missing/audit, which could not be read",
+          "unknown": {
+            "code": "unresolved-import",
+            "message": "the import \"./missing/audit\" could not be resolved, so its steps are not known"
+          },
+          "region": "exportDataset/try#1/loop#1/decision#1:case0",
+          "loc": {
+            "file": "polling.ts",
+            "line": 32,
+            "endLine": 32
+          },
+          "sites": [
+            {
+              "file": "polling.ts",
+              "pos": 1436,
+              "end": 1462,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1:case0/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "region": "exportDataset/try#1/loop#1/decision#1:case0",
+          "loc": {
+            "file": "polling.ts",
+            "line": 26,
+            "endLine": 26
+          }
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/timer#1",
+          "kind": "timer",
+          "label": "Wait a while",
+          "labelSource": "derived",
+          "detail": "durable timer",
+          "region": "exportDataset/try#1/loop#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 15,
+            "endLine": 15
+          },
+          "sites": [
+            {
+              "file": "polling.ts",
+              "pos": 709,
+              "end": 730,
+              "via": [
+                {
+                  "file": "polling.ts",
+                  "pos": 1578,
+                  "end": 1605,
+                  "fnPos": 582
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/compensation#1/decision#1",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Is cancellation?",
+          "labelSource": "derived",
+          "detail": "isCancellation(err)",
+          "region": "exportDataset/compensation#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 40,
+            "endLine": 40
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes",
+              "region": "exportDataset/compensation#1/decision#1:yes"
+            },
+            {
+              "id": "no",
+              "label": "no"
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/activity:cancelExport#1",
+          "kind": "activity",
+          "label": "Cancel export",
+          "labelSource": "derived",
+          "detail": "activity · cancelExport",
+          "name": "cancelExport",
+          "region": "exportDataset/compensation#1/decision#1:yes/scope#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 41,
+            "endLine": 41
+          },
+          "sites": [
+            {
+              "file": "polling.ts",
+              "pos": 1793,
+              "end": 1819,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/compensation#1/decision#2",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Verbose set?",
+          "labelSource": "derived",
+          "detail": "verbose",
+          "region": "exportDataset/compensation#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 43,
+            "endLine": 43
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes",
+              "region": "exportDataset/compensation#1/decision#2:yes"
+            },
+            {
+              "id": "no",
+              "label": "no"
+            }
+          ]
+        },
+        {
+          "id": "exportDataset/activity:notifySupport#1",
+          "kind": "activity",
+          "label": "Notify support",
+          "labelSource": "derived",
+          "detail": "activity · notifySupport",
+          "name": "notifySupport",
+          "region": "exportDataset/compensation#1/decision#2:yes",
+          "loc": {
+            "file": "polling.ts",
+            "line": 43,
+            "endLine": 43
+          },
+          "sites": [
+            {
+              "file": "polling.ts",
+              "pos": 1851,
+              "end": 1898,
+              "via": []
+            }
+          ]
+        }
+      ],
+      "regions": [
+        {
+          "id": "exportDataset/try#1",
+          "kind": "try",
+          "label": "Compensated on failure",
+          "detail": "the steps the catch block guards",
+          "children": [
+            "exportDataset/try#1/loop#1"
+          ],
+          "loc": {
+            "file": "polling.ts",
+            "line": 22,
+            "endLine": 39
+          }
+        },
+        {
+          "id": "exportDataset/try#1/loop#1",
+          "kind": "loop",
+          "subtype": "while",
+          "label": "While attempt under 60",
+          "detail": "attempt < MAX_POLLS",
+          "parent": "exportDataset/try#1",
+          "children": [
+            "exportDataset/activity:getExportStatus#1",
+            "exportDataset/try#1/loop#1/decision#1",
+            "exportDataset/try#1/loop#1/timer#1"
+          ],
+          "loc": {
+            "file": "polling.ts",
+            "line": 23,
+            "endLine": 37
+          }
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1:case0",
+          "kind": "arm",
+          "label": "done",
+          "parent": "exportDataset/try#1/loop#1",
+          "children": [
+            "exportDataset/activity:downloadExport#1",
+            "exportDataset/try#1/loop#1/decision#1:case0/decision#1",
+            "exportDataset/try#1/loop#1/decision#1:case0/unknown#1",
+            "exportDataset/try#1/loop#1/decision#1:case0/end#1"
+          ],
+          "of": "exportDataset/try#1/loop#1/decision#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 26,
+            "endLine": 26
+          }
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1:case0/decision#1:yes",
+          "kind": "arm",
+          "label": "yes",
+          "parent": "exportDataset/try#1/loop#1/decision#1:case0",
+          "children": [
+            "exportDataset/try#1/loop#1/decision#1:case0/decision#1:yes/unknown#1"
+          ],
+          "of": "exportDataset/try#1/loop#1/decision#1:case0/decision#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 28,
+            "endLine": 28
+          }
+        },
+        {
+          "id": "exportDataset/compensation#1",
+          "kind": "compensation",
+          "subtype": "on-error",
+          "label": "If a step fails",
+          "detail": "the catch block",
+          "children": [
+            "exportDataset/compensation#1/decision#1",
+            "exportDataset/compensation#1/decision#2"
+          ],
+          "of": "exportDataset/try#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 39,
+            "endLine": 45
+          }
+        },
+        {
+          "id": "exportDataset/compensation#1/decision#1:yes",
+          "kind": "arm",
+          "label": "yes",
+          "parent": "exportDataset/compensation#1",
+          "children": [
+            "exportDataset/compensation#1/decision#1:yes/scope#1"
+          ],
+          "of": "exportDataset/compensation#1/decision#1",
+          "loc": {
+            "file": "polling.ts",
+            "line": 40,
+            "endLine": 40
+          }
+        },
+        {
+          "id": "exportDataset/compensation#1/decision#1:yes/scope#1",
+          "kind": "scope",
+          "subtype": "non-cancellable",
+          "label": "Runs even if cancelled",
+          "detail": "non-cancellable scope",
+          "parent": "exportDataset/compensation#1/decision#1:yes",
+          "children": [
+            "exportDataset/activity:cancelExport#1"
+          ],
+          "loc": {
+            "file": "polling.ts",
+            "line": 41,
+            "endLine": 41
+          }
+        },
+        {
+          "id": "exportDataset/compensation#1/decision#2:yes",
+          "kind": "arm",
+          "label": "yes",
+          "parent": "exportDataset/compensation#1",
+          "children": [
+            "exportDataset/activity:notifySupport#1"
+          ],
+          "of": "exportDataset/compensation#1/decision#2",
+          "loc": {
+            "file": "polling.ts",
+            "line": 43,
+            "endLine": 43
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "exportDataset/start->exportDataset/activity:readFeatureFlag#1",
+          "from": "exportDataset/start",
+          "to": "exportDataset/activity:readFeatureFlag#1",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/activity:readFeatureFlag#1->exportDataset/activity:startExport#1",
+          "from": "exportDataset/activity:readFeatureFlag#1",
+          "to": "exportDataset/activity:startExport#1",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/activity:startExport#1->exportDataset/activity:getExportStatus#1",
+          "from": "exportDataset/activity:startExport#1",
+          "to": "exportDataset/activity:getExportStatus#1",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/activity:getExportStatus#1->exportDataset/try#1/loop#1/decision#1",
+          "from": "exportDataset/activity:getExportStatus#1",
+          "to": "exportDataset/try#1/loop#1/decision#1",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1->exportDataset/activity:downloadExport#1:case0",
+          "from": "exportDataset/try#1/loop#1/decision#1",
+          "to": "exportDataset/activity:downloadExport#1",
+          "arm": "case0",
+          "label": "done",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1->exportDataset/try#1/loop#1/timer#1:else",
+          "from": "exportDataset/try#1/loop#1/decision#1",
+          "to": "exportDataset/try#1/loop#1/timer#1",
+          "arm": "else",
+          "label": "else",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/activity:downloadExport#1->exportDataset/try#1/loop#1/decision#1:case0/decision#1",
+          "from": "exportDataset/activity:downloadExport#1",
+          "to": "exportDataset/try#1/loop#1/decision#1:case0/decision#1",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1:case0/decision#1->exportDataset/try#1/loop#1/decision#1:case0/decision#1:yes/unknown#1:yes",
+          "from": "exportDataset/try#1/loop#1/decision#1:case0/decision#1",
+          "to": "exportDataset/try#1/loop#1/decision#1:case0/decision#1:yes/unknown#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1:case0/decision#1->exportDataset/try#1/loop#1/decision#1:case0/unknown#1:no",
+          "from": "exportDataset/try#1/loop#1/decision#1:case0/decision#1",
+          "to": "exportDataset/try#1/loop#1/decision#1:case0/unknown#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1:case0/decision#1:yes/unknown#1->exportDataset/try#1/loop#1/decision#1:case0/unknown#1",
+          "from": "exportDataset/try#1/loop#1/decision#1:case0/decision#1:yes/unknown#1",
+          "to": "exportDataset/try#1/loop#1/decision#1:case0/unknown#1",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/try#1/loop#1/decision#1:case0/unknown#1->exportDataset/try#1/loop#1/decision#1:case0/end#1",
+          "from": "exportDataset/try#1/loop#1/decision#1:case0/unknown#1",
+          "to": "exportDataset/try#1/loop#1/decision#1:case0/end#1",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/compensation#1/decision#1->exportDataset/activity:cancelExport#1:yes",
+          "from": "exportDataset/compensation#1/decision#1",
+          "to": "exportDataset/activity:cancelExport#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/compensation#1/decision#1->exportDataset/compensation#1/decision#2:no",
+          "from": "exportDataset/compensation#1/decision#1",
+          "to": "exportDataset/compensation#1/decision#2",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/activity:cancelExport#1->exportDataset/compensation#1/decision#2",
+          "from": "exportDataset/activity:cancelExport#1",
+          "to": "exportDataset/compensation#1/decision#2",
+          "kind": "flow"
+        },
+        {
+          "id": "exportDataset/compensation#1/decision#2->exportDataset/activity:notifySupport#1:yes",
+          "from": "exportDataset/compensation#1/decision#2",
+          "to": "exportDataset/activity:notifySupport#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        }
+      ],
+      "handlers": []
+    }
+  ],
+  "diagnostics": []
+}

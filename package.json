@@ -1,0 +1,65 @@
+{
+  "name": "workflow-steps",
+  "version": "0.1.0",
+  "description": "Static step diagrams for Temporal TypeScript workflows: source code in, a JSON step graph and Mermaid out. No execution, no mocks.",
+  "license": "Apache-2.0",
+  "author": "Rhetra",
+  "keywords": [
+    "temporal",
+    "workflow",
+    "diagram",
+    "mermaid",
+    "static-analysis",
+    "typescript",
+    "durable-execution"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./summary": {
+      "types": "./dist/summary.d.ts",
+      "default": "./dist/summary.js"
+    },
+    "./ir.schema.json": "./schema/ir.schema.json",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "workflow-steps": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "schema",
+    "docs",
+    "examples",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx test/run.ts && tsx test/cli.ts && tsx test/diff.ts && tsx test/mcp.ts",
+    "test:update": "tsx test/run.ts --update",
+    "cli": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "typescript": ">=5.0.0 <7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0"
+  }
+}

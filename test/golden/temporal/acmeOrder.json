@@ -1,0 +1,192 @@
+{
+  "irVersion": "1.0",
+  "generator": {
+    "name": "workflow-steps",
+    "version": "0.1.0"
+  },
+  "workflows": [
+    {
+      "name": "acmeOrder",
+      "loc": {
+        "file": "acme-order.ts",
+        "line": 7,
+        "endLine": 18
+      },
+      "body": [
+        "acmeOrder/start",
+        "acmeOrder/decision#1",
+        "acmeOrder/timer#1"
+      ],
+      "nodes": [
+        {
+          "id": "acmeOrder/start",
+          "kind": "start",
+          "label": "Start",
+          "labelSource": "derived",
+          "detail": "acmeOrder",
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 7,
+            "endLine": 18
+          }
+        },
+        {
+          "id": "acmeOrder/decision#1",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Total over 1000?",
+          "labelSource": "derived",
+          "detail": "{total} > 1000",
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 9,
+            "endLine": 9
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes",
+              "region": "acmeOrder/decision#1:yes"
+            },
+            {
+              "id": "no",
+              "label": "no"
+            }
+          ]
+        },
+        {
+          "id": "acmeOrder/decision#1:yes/decision#1",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Ok?",
+          "labelSource": "derived",
+          "detail": "continue unless not ok",
+          "region": "acmeOrder/decision#1:yes",
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 11,
+            "endLine": 11
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes"
+            },
+            {
+              "id": "no",
+              "label": "no",
+              "region": "acmeOrder/decision#1:yes/decision#1:no"
+            }
+          ]
+        },
+        {
+          "id": "acmeOrder/decision#1:yes/decision#1:no/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "region": "acmeOrder/decision#1:yes/decision#1:no",
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 11,
+            "endLine": 14
+          }
+        },
+        {
+          "id": "acmeOrder/timer#1",
+          "kind": "timer",
+          "label": "Wait 10 minutes",
+          "labelSource": "derived",
+          "detail": "durable timer",
+          "durationMs": 600000,
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 16,
+            "endLine": 16
+          },
+          "sites": [
+            {
+              "file": "acme-order.ts",
+              "pos": 593,
+              "end": 612,
+              "via": []
+            }
+          ]
+        }
+      ],
+      "regions": [
+        {
+          "id": "acmeOrder/decision#1:yes",
+          "kind": "arm",
+          "label": "yes",
+          "children": [
+            "acmeOrder/decision#1:yes/decision#1"
+          ],
+          "of": "acmeOrder/decision#1",
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 9,
+            "endLine": 9
+          }
+        },
+        {
+          "id": "acmeOrder/decision#1:yes/decision#1:no",
+          "kind": "arm",
+          "label": "no",
+          "parent": "acmeOrder/decision#1:yes",
+          "children": [
+            "acmeOrder/decision#1:yes/decision#1:no/end#1"
+          ],
+          "of": "acmeOrder/decision#1:yes/decision#1",
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 11,
+            "endLine": 11
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "acmeOrder/start->acmeOrder/decision#1",
+          "from": "acmeOrder/start",
+          "to": "acmeOrder/decision#1",
+          "kind": "flow"
+        },
+        {
+          "id": "acmeOrder/decision#1->acmeOrder/decision#1:yes/decision#1:yes",
+          "from": "acmeOrder/decision#1",
+          "to": "acmeOrder/decision#1:yes/decision#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "acmeOrder/decision#1->acmeOrder/timer#1:no",
+          "from": "acmeOrder/decision#1",
+          "to": "acmeOrder/timer#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "acmeOrder/decision#1:yes/decision#1->acmeOrder/decision#1:yes/decision#1:no/end#1:no",
+          "from": "acmeOrder/decision#1:yes/decision#1",
+          "to": "acmeOrder/decision#1:yes/decision#1:no/end#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "acmeOrder/decision#1:yes/decision#1->acmeOrder/timer#1:yes",
+          "from": "acmeOrder/decision#1:yes/decision#1",
+          "to": "acmeOrder/timer#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        }
+      ],
+      "handlers": []
+    }
+  ],
+  "diagnostics": []
+}

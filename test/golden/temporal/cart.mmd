@@ -1,0 +1,30 @@
+flowchart TD
+  n1(["Start"])
+  subgraph r1["Repeat"]
+    n2{{"Wait for change or checkout"}}
+    n3(["End"])
+    subgraph r2["While any pending"]
+      n4["Apply change"]
+    end
+    n5{"Checkout set?"}
+    n6["Checkout cart"]
+    n7(["End"])
+    n8{"Applied at least 500 or history long?"}
+    n9["Save snapshot"]
+    n10(["Continue as new"])
+  end
+  subgraph msgs["Messages"]
+    h1(["signal change"])
+    h2(["signal checkout"])
+    h3(["query items"])
+  end
+  n1 --> n2
+  n2 -->|"timed out"| n3
+  n2 -->|"received"| n4
+  n4 --> n5
+  n5 -->|"yes"| n6
+  n5 -->|"no"| n8
+  n6 --> n7
+  n8 -->|"yes"| n9
+  n9 --> n10
+  n10 -.->|"next run"| n1

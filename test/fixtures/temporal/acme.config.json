@@ -1,0 +1,6 @@
+{
+  "rules": [
+    { "match": { "import": "@acme/workflow", "name": "actions.*" }, "kind": "activity", "label": [{ "arg": 1 }, { "member": "words" }] },
+    { "match": { "callee": "humanApproval" }, "kind": "wait", "subtype": "approval", "label": { "arg": 0 }, "arms": { "truthy": "approved", "falsy": "rejected" } }
+  ]
+}

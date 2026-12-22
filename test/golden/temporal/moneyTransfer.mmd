@@ -1,0 +1,41 @@
+flowchart TD
+  n1(["Start"])
+  n2["Check fraud"]
+  n3{"Amount over 10000 or risk is high?"}
+  n4["Notify support"]
+  n5{{"Wait for review"}}
+  n6(["Fail"])
+  n7{"Approved?"}
+  n8(["End"])
+  n9["Withdraw"]
+  subgraph r1["Compensated on failure"]
+    n10["Deposit"]
+    subgraph r2["Settle"]
+      n11["Record ledger entry"]
+      n12["Receipt to the sender"]
+      n13["Receipt to the recipient"]
+    end
+  end
+  subgraph r3["If a step fails"]
+    n14["Put the money back"]
+    n15["Notify support"]
+  end
+  subgraph msgs["Messages"]
+    h1(["query state"])
+    h2(["signal review"])
+  end
+  n1 --> n2
+  n2 --> n3
+  n3 -->|"yes"| n4
+  n3 -->|"no"| n9
+  n4 --> n5
+  n5 -->|"timed out"| n6
+  n5 -->|"received"| n7
+  n7 -->|"no"| n8
+  n7 -->|"yes"| n9
+  n9 --> n10
+  n10 --> n11
+  n11 --> n12
+  n12 --> n13
+  n14 --> n15
+  r1 -.->|"on failure"| r3

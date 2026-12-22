@@ -1,0 +1,22 @@
+flowchart TD
+  n1(["Start"])
+  n2[/"Patch no-tracking-delay deprecated"/]
+  n3{"Version gate warehouse-routing"}
+  n4["Pick warehouse"]
+  n5["Reserve stock v2"]
+  n6["Reserve stock"]
+  n7["Ship order"]
+  n8{"Version gate settle-before-mail"}
+  n9{{"Wait 5 minutes"}}
+  n10["Email tracking"]
+  n1 --> n2
+  n2 --> n3
+  n3 -->|"patched"| n4
+  n3 -->|"original"| n6
+  n4 --> n5
+  n5 --> n7
+  n6 --> n7
+  n7 --> n8
+  n8 -->|"patched"| n9
+  n8 -->|"original"| n10
+  n9 --> n10

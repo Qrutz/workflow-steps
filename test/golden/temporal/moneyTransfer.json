@@ -1,0 +1,587 @@
+{
+  "irVersion": "1.0",
+  "generator": {
+    "name": "workflow-steps",
+    "version": "0.1.0"
+  },
+  "workflows": [
+    {
+      "name": "moneyTransfer",
+      "title": "Move money between two accounts",
+      "loc": {
+        "file": "money-transfer.ts",
+        "line": 18,
+        "endLine": 58
+      },
+      "body": [
+        "moneyTransfer/start",
+        "moneyTransfer/activity:checkFraud#1",
+        "moneyTransfer/decision#1",
+        "moneyTransfer/activity:withdraw#1",
+        "moneyTransfer/try#1",
+        "moneyTransfer/compensation#1"
+      ],
+      "nodes": [
+        {
+          "id": "moneyTransfer/start",
+          "kind": "start",
+          "label": "Start",
+          "labelSource": "derived",
+          "detail": "moneyTransfer",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 18,
+            "endLine": 58
+          }
+        },
+        {
+          "id": "moneyTransfer/activity:checkFraud#1",
+          "kind": "activity",
+          "label": "Check fraud",
+          "labelSource": "derived",
+          "detail": "activity · checkFraud",
+          "name": "checkFraud",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 25,
+            "endLine": 25
+          },
+          "sites": [
+            {
+              "file": "money-transfer.ts",
+              "pos": 1254,
+              "end": 1273,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "moneyTransfer/decision#1",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Amount over 10000 or risk is high?",
+          "labelSource": "derived",
+          "detail": "{amount} > 10000 or {risk} = high",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 27,
+            "endLine": 27
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes",
+              "region": "moneyTransfer/decision#1:yes"
+            },
+            {
+              "id": "no",
+              "label": "no"
+            }
+          ]
+        },
+        {
+          "id": "moneyTransfer/activity:notifySupport#1",
+          "kind": "activity",
+          "label": "Notify support",
+          "labelSource": "derived",
+          "detail": "activity · notifySupport",
+          "name": "notifySupport",
+          "region": "moneyTransfer/decision#1:yes",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 29,
+            "endLine": 29
+          },
+          "sites": [
+            {
+              "file": "money-transfer.ts",
+              "pos": 1379,
+              "end": 1421,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "moneyTransfer/decision#1:yes/wait#1",
+          "kind": "wait",
+          "subtype": "condition",
+          "label": "Wait for review",
+          "labelSource": "derived",
+          "detail": "signal review · up to 2 hours",
+          "durationMs": 7200000,
+          "timeout": true,
+          "waitsFor": [
+            "review"
+          ],
+          "region": "moneyTransfer/decision#1:yes",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 30,
+            "endLine": 30
+          },
+          "sites": [
+            {
+              "file": "money-transfer.ts",
+              "pos": 1450,
+              "end": 1502,
+              "via": []
+            }
+          ],
+          "arms": [
+            {
+              "id": "received",
+              "label": "received"
+            },
+            {
+              "id": "timeout",
+              "label": "timed out",
+              "region": "moneyTransfer/decision#1:yes/wait#1:timeout"
+            }
+          ]
+        },
+        {
+          "id": "moneyTransfer/decision#1:yes/wait#1:timeout/end#1",
+          "kind": "end",
+          "subtype": "fail",
+          "label": "Fail",
+          "labelSource": "derived",
+          "region": "moneyTransfer/decision#1:yes/wait#1:timeout",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 31,
+            "endLine": 34
+          }
+        },
+        {
+          "id": "moneyTransfer/decision#1:yes/decision#1",
+          "kind": "decision",
+          "subtype": "if",
+          "label": "Approved?",
+          "labelSource": "derived",
+          "detail": "continue unless not review!.approved",
+          "region": "moneyTransfer/decision#1:yes",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 35,
+            "endLine": 35
+          },
+          "arms": [
+            {
+              "id": "yes",
+              "label": "yes"
+            },
+            {
+              "id": "no",
+              "label": "no",
+              "region": "moneyTransfer/decision#1:yes/decision#1:no"
+            }
+          ]
+        },
+        {
+          "id": "moneyTransfer/decision#1:yes/decision#1:no/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "region": "moneyTransfer/decision#1:yes/decision#1:no",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 35,
+            "endLine": 38
+          }
+        },
+        {
+          "id": "moneyTransfer/activity:withdraw#1",
+          "kind": "activity",
+          "label": "Withdraw",
+          "labelSource": "derived",
+          "detail": "activity · withdraw",
+          "name": "withdraw",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 42,
+            "endLine": 42
+          },
+          "sites": [
+            {
+              "file": "money-transfer.ts",
+              "pos": 1774,
+              "end": 1832,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "moneyTransfer/activity:deposit#1",
+          "kind": "activity",
+          "label": "Deposit",
+          "labelSource": "derived",
+          "detail": "activity · deposit",
+          "name": "deposit",
+          "region": "moneyTransfer/try#1",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 46,
+            "endLine": 46
+          },
+          "sites": [
+            {
+              "file": "money-transfer.ts",
+              "pos": 1879,
+              "end": 1934,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "moneyTransfer/activity:recordLedgerEntry#1",
+          "kind": "activity",
+          "label": "Record ledger entry",
+          "labelSource": "derived",
+          "detail": "activity · recordLedgerEntry",
+          "name": "recordLedgerEntry",
+          "region": "moneyTransfer/try#1/group#1",
+          "loc": {
+            "file": "shared/receipts.ts",
+            "line": 9,
+            "endLine": 9
+          },
+          "sites": [
+            {
+              "file": "shared/receipts.ts",
+              "pos": 455,
+              "end": 492,
+              "via": [
+                {
+                  "file": "money-transfer.ts",
+                  "pos": 1946,
+                  "end": 1961,
+                  "fnPos": 375
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "moneyTransfer/activity:sendReceipt#1",
+          "kind": "activity",
+          "label": "Receipt to the sender",
+          "labelSource": "comment",
+          "detail": "activity · sendReceipt",
+          "name": "sendReceipt",
+          "region": "moneyTransfer/try#1/group#1",
+          "loc": {
+            "file": "shared/receipts.ts",
+            "line": 11,
+            "endLine": 11
+          },
+          "sites": [
+            {
+              "file": "shared/receipts.ts",
+              "pos": 529,
+              "end": 574,
+              "via": [
+                {
+                  "file": "money-transfer.ts",
+                  "pos": 1946,
+                  "end": 1961,
+                  "fnPos": 375
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "moneyTransfer/activity:sendReceipt#2",
+          "kind": "activity",
+          "label": "Receipt to the recipient",
+          "labelSource": "comment",
+          "detail": "activity · sendReceipt",
+          "name": "sendReceipt",
+          "region": "moneyTransfer/try#1/group#1",
+          "loc": {
+            "file": "shared/receipts.ts",
+            "line": 13,
+            "endLine": 13
+          },
+          "sites": [
+            {
+              "file": "shared/receipts.ts",
+              "pos": 614,
+              "end": 657,
+              "via": [
+                {
+                  "file": "money-transfer.ts",
+                  "pos": 1946,
+                  "end": 1961,
+                  "fnPos": 375
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "moneyTransfer/activity:refund#1",
+          "kind": "activity",
+          "label": "Put the money back",
+          "labelSource": "comment",
+          "detail": "activity · refund",
+          "name": "refund",
+          "region": "moneyTransfer/compensation#1",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 51,
+            "endLine": 51
+          },
+          "sites": [
+            {
+              "file": "money-transfer.ts",
+              "pos": 2042,
+              "end": 2098,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "moneyTransfer/activity:notifySupport#2",
+          "kind": "activity",
+          "label": "Notify support",
+          "labelSource": "derived",
+          "detail": "activity · notifySupport",
+          "name": "notifySupport",
+          "region": "moneyTransfer/compensation#1",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 52,
+            "endLine": 52
+          },
+          "sites": [
+            {
+              "file": "money-transfer.ts",
+              "pos": 2110,
+              "end": 2170,
+              "via": []
+            }
+          ]
+        }
+      ],
+      "regions": [
+        {
+          "id": "moneyTransfer/decision#1:yes",
+          "kind": "arm",
+          "label": "yes",
+          "children": [
+            "moneyTransfer/activity:notifySupport#1",
+            "moneyTransfer/decision#1:yes/wait#1",
+            "moneyTransfer/decision#1:yes/decision#1"
+          ],
+          "of": "moneyTransfer/decision#1",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 27,
+            "endLine": 27
+          }
+        },
+        {
+          "id": "moneyTransfer/decision#1:yes/wait#1:timeout",
+          "kind": "arm",
+          "label": "timed out",
+          "parent": "moneyTransfer/decision#1:yes",
+          "children": [
+            "moneyTransfer/decision#1:yes/wait#1:timeout/end#1"
+          ],
+          "of": "moneyTransfer/decision#1:yes/wait#1",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 30,
+            "endLine": 30
+          }
+        },
+        {
+          "id": "moneyTransfer/decision#1:yes/decision#1:no",
+          "kind": "arm",
+          "label": "no",
+          "parent": "moneyTransfer/decision#1:yes",
+          "children": [
+            "moneyTransfer/decision#1:yes/decision#1:no/end#1"
+          ],
+          "of": "moneyTransfer/decision#1:yes/decision#1",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 35,
+            "endLine": 35
+          }
+        },
+        {
+          "id": "moneyTransfer/try#1",
+          "kind": "try",
+          "label": "Compensated on failure",
+          "detail": "the steps the catch block guards",
+          "children": [
+            "moneyTransfer/activity:deposit#1",
+            "moneyTransfer/try#1/group#1"
+          ],
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 44,
+            "endLine": 48
+          }
+        },
+        {
+          "id": "moneyTransfer/try#1/group#1",
+          "kind": "group",
+          "label": "Settle",
+          "parent": "moneyTransfer/try#1",
+          "children": [
+            "moneyTransfer/activity:recordLedgerEntry#1",
+            "moneyTransfer/activity:sendReceipt#1",
+            "moneyTransfer/activity:sendReceipt#2"
+          ],
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 47,
+            "endLine": 47
+          }
+        },
+        {
+          "id": "moneyTransfer/compensation#1",
+          "kind": "compensation",
+          "subtype": "on-error",
+          "label": "If a step fails",
+          "detail": "the catch block",
+          "children": [
+            "moneyTransfer/activity:refund#1",
+            "moneyTransfer/activity:notifySupport#2"
+          ],
+          "of": "moneyTransfer/try#1",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 48,
+            "endLine": 54
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "moneyTransfer/start->moneyTransfer/activity:checkFraud#1",
+          "from": "moneyTransfer/start",
+          "to": "moneyTransfer/activity:checkFraud#1",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/activity:checkFraud#1->moneyTransfer/decision#1",
+          "from": "moneyTransfer/activity:checkFraud#1",
+          "to": "moneyTransfer/decision#1",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/decision#1->moneyTransfer/activity:notifySupport#1:yes",
+          "from": "moneyTransfer/decision#1",
+          "to": "moneyTransfer/activity:notifySupport#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/decision#1->moneyTransfer/activity:withdraw#1:no",
+          "from": "moneyTransfer/decision#1",
+          "to": "moneyTransfer/activity:withdraw#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/activity:notifySupport#1->moneyTransfer/decision#1:yes/wait#1",
+          "from": "moneyTransfer/activity:notifySupport#1",
+          "to": "moneyTransfer/decision#1:yes/wait#1",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/decision#1:yes/wait#1->moneyTransfer/decision#1:yes/wait#1:timeout/end#1:timeout",
+          "from": "moneyTransfer/decision#1:yes/wait#1",
+          "to": "moneyTransfer/decision#1:yes/wait#1:timeout/end#1",
+          "arm": "timeout",
+          "label": "timed out",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/decision#1:yes/wait#1->moneyTransfer/decision#1:yes/decision#1:received",
+          "from": "moneyTransfer/decision#1:yes/wait#1",
+          "to": "moneyTransfer/decision#1:yes/decision#1",
+          "arm": "received",
+          "label": "received",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/decision#1:yes/decision#1->moneyTransfer/decision#1:yes/decision#1:no/end#1:no",
+          "from": "moneyTransfer/decision#1:yes/decision#1",
+          "to": "moneyTransfer/decision#1:yes/decision#1:no/end#1",
+          "arm": "no",
+          "label": "no",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/decision#1:yes/decision#1->moneyTransfer/activity:withdraw#1:yes",
+          "from": "moneyTransfer/decision#1:yes/decision#1",
+          "to": "moneyTransfer/activity:withdraw#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/activity:withdraw#1->moneyTransfer/activity:deposit#1",
+          "from": "moneyTransfer/activity:withdraw#1",
+          "to": "moneyTransfer/activity:deposit#1",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/activity:deposit#1->moneyTransfer/activity:recordLedgerEntry#1",
+          "from": "moneyTransfer/activity:deposit#1",
+          "to": "moneyTransfer/activity:recordLedgerEntry#1",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/activity:recordLedgerEntry#1->moneyTransfer/activity:sendReceipt#1",
+          "from": "moneyTransfer/activity:recordLedgerEntry#1",
+          "to": "moneyTransfer/activity:sendReceipt#1",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/activity:sendReceipt#1->moneyTransfer/activity:sendReceipt#2",
+          "from": "moneyTransfer/activity:sendReceipt#1",
+          "to": "moneyTransfer/activity:sendReceipt#2",
+          "kind": "flow"
+        },
+        {
+          "id": "moneyTransfer/activity:refund#1->moneyTransfer/activity:notifySupport#2",
+          "from": "moneyTransfer/activity:refund#1",
+          "to": "moneyTransfer/activity:notifySupport#2",
+          "kind": "flow"
+        }
+      ],
+      "handlers": [
+        {
+          "id": "moneyTransfer/handler:query:state",
+          "kind": "query",
+          "name": "state",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 21,
+            "endLine": 21
+          }
+        },
+        {
+          "id": "moneyTransfer/handler:signal:review",
+          "kind": "signal",
+          "name": "review",
+          "loc": {
+            "file": "money-transfer.ts",
+            "line": 22,
+            "endLine": 22
+          }
+        }
+      ]
+    }
+  ],
+  "diagnostics": []
+}

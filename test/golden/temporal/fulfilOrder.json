@@ -1,0 +1,381 @@
+{
+  "irVersion": "1.0",
+  "generator": {
+    "name": "workflow-steps",
+    "version": "0.1.0"
+  },
+  "workflows": [
+    {
+      "name": "fulfilOrder",
+      "loc": {
+        "file": "versioned.ts",
+        "line": 9,
+        "endLine": 25
+      },
+      "body": [
+        "fulfilOrder/start",
+        "fulfilOrder/marker:no-tracking-delay#1",
+        "fulfilOrder/marker:warehouse-routing#1",
+        "fulfilOrder/activity:shipOrder#1",
+        "fulfilOrder/marker:settle-before-mail#1",
+        "fulfilOrder/activity:emailTracking#1"
+      ],
+      "nodes": [
+        {
+          "id": "fulfilOrder/start",
+          "kind": "start",
+          "label": "Start",
+          "labelSource": "derived",
+          "detail": "fulfilOrder",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 9,
+            "endLine": 25
+          }
+        },
+        {
+          "id": "fulfilOrder/marker:no-tracking-delay#1",
+          "kind": "marker",
+          "subtype": "deprecate-patch",
+          "label": "Patch no-tracking-delay deprecated",
+          "labelSource": "derived",
+          "detail": "deprecatePatch: the old branch is gone",
+          "name": "no-tracking-delay",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 11,
+            "endLine": 11
+          },
+          "sites": [
+            {
+              "file": "versioned.ts",
+              "pos": 611,
+              "end": 646,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "fulfilOrder/marker:warehouse-routing#1",
+          "kind": "marker",
+          "subtype": "patch",
+          "label": "Version gate warehouse-routing",
+          "labelSource": "derived",
+          "detail": "patched: new code for new runs, old code on replay",
+          "name": "warehouse-routing",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 13,
+            "endLine": 18
+          },
+          "sites": [
+            {
+              "file": "versioned.ts",
+              "pos": 655,
+              "end": 683,
+              "via": []
+            }
+          ],
+          "arms": [
+            {
+              "id": "patched",
+              "label": "patched",
+              "region": "fulfilOrder/marker:warehouse-routing#1:patched"
+            },
+            {
+              "id": "original",
+              "label": "original",
+              "region": "fulfilOrder/marker:warehouse-routing#1:original"
+            }
+          ]
+        },
+        {
+          "id": "fulfilOrder/activity:pickWarehouse#1",
+          "kind": "activity",
+          "label": "Pick warehouse",
+          "labelSource": "derived",
+          "detail": "activity · pickWarehouse",
+          "name": "pickWarehouse",
+          "region": "fulfilOrder/marker:warehouse-routing#1:patched",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 14,
+            "endLine": 14
+          },
+          "sites": [
+            {
+              "file": "versioned.ts",
+              "pos": 715,
+              "end": 737,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "fulfilOrder/activity:reserveStockV2#1",
+          "kind": "activity",
+          "label": "Reserve stock v2",
+          "labelSource": "derived",
+          "detail": "activity · reserveStockV2",
+          "name": "reserveStockV2",
+          "region": "fulfilOrder/marker:warehouse-routing#1:patched",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 15,
+            "endLine": 15
+          },
+          "sites": [
+            {
+              "file": "versioned.ts",
+              "pos": 749,
+              "end": 783,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "fulfilOrder/activity:reserveStock#1",
+          "kind": "activity",
+          "label": "Reserve stock",
+          "labelSource": "derived",
+          "detail": "activity · reserveStock",
+          "name": "reserveStock",
+          "region": "fulfilOrder/marker:warehouse-routing#1:original",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 17,
+            "endLine": 17
+          },
+          "sites": [
+            {
+              "file": "versioned.ts",
+              "pos": 806,
+              "end": 827,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "fulfilOrder/activity:shipOrder#1",
+          "kind": "activity",
+          "label": "Ship order",
+          "labelSource": "derived",
+          "detail": "activity · shipOrder",
+          "name": "shipOrder",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 20,
+            "endLine": 20
+          },
+          "sites": [
+            {
+              "file": "versioned.ts",
+              "pos": 842,
+              "end": 860,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "fulfilOrder/marker:settle-before-mail#1",
+          "kind": "marker",
+          "subtype": "patch",
+          "label": "Version gate settle-before-mail",
+          "labelSource": "derived",
+          "detail": "patched: new code for new runs, old code on replay",
+          "name": "settle-before-mail",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 22,
+            "endLine": 22
+          },
+          "sites": [
+            {
+              "file": "versioned.ts",
+              "pos": 880,
+              "end": 909,
+              "via": []
+            }
+          ],
+          "arms": [
+            {
+              "id": "patched",
+              "label": "patched",
+              "region": "fulfilOrder/marker:settle-before-mail#1:patched"
+            },
+            {
+              "id": "original",
+              "label": "original"
+            }
+          ]
+        },
+        {
+          "id": "fulfilOrder/marker:settle-before-mail#1:patched/timer#1",
+          "kind": "timer",
+          "label": "Wait 5 minutes",
+          "labelSource": "derived",
+          "detail": "durable timer",
+          "durationMs": 300000,
+          "region": "fulfilOrder/marker:settle-before-mail#1:patched",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 23,
+            "endLine": 23
+          },
+          "sites": [
+            {
+              "file": "versioned.ts",
+              "pos": 931,
+              "end": 949,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "fulfilOrder/activity:emailTracking#1",
+          "kind": "activity",
+          "label": "Email tracking",
+          "labelSource": "derived",
+          "detail": "activity · emailTracking",
+          "name": "emailTracking",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 24,
+            "endLine": 24
+          },
+          "sites": [
+            {
+              "file": "versioned.ts",
+              "pos": 959,
+              "end": 981,
+              "via": []
+            }
+          ]
+        }
+      ],
+      "regions": [
+        {
+          "id": "fulfilOrder/marker:warehouse-routing#1:patched",
+          "kind": "arm",
+          "label": "patched",
+          "children": [
+            "fulfilOrder/activity:pickWarehouse#1",
+            "fulfilOrder/activity:reserveStockV2#1"
+          ],
+          "of": "fulfilOrder/marker:warehouse-routing#1",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 13,
+            "endLine": 18
+          }
+        },
+        {
+          "id": "fulfilOrder/marker:warehouse-routing#1:original",
+          "kind": "arm",
+          "label": "original",
+          "children": [
+            "fulfilOrder/activity:reserveStock#1"
+          ],
+          "of": "fulfilOrder/marker:warehouse-routing#1",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 13,
+            "endLine": 18
+          }
+        },
+        {
+          "id": "fulfilOrder/marker:settle-before-mail#1:patched",
+          "kind": "arm",
+          "label": "patched",
+          "children": [
+            "fulfilOrder/marker:settle-before-mail#1:patched/timer#1"
+          ],
+          "of": "fulfilOrder/marker:settle-before-mail#1",
+          "loc": {
+            "file": "versioned.ts",
+            "line": 22,
+            "endLine": 22
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "fulfilOrder/start->fulfilOrder/marker:no-tracking-delay#1",
+          "from": "fulfilOrder/start",
+          "to": "fulfilOrder/marker:no-tracking-delay#1",
+          "kind": "flow"
+        },
+        {
+          "id": "fulfilOrder/marker:no-tracking-delay#1->fulfilOrder/marker:warehouse-routing#1",
+          "from": "fulfilOrder/marker:no-tracking-delay#1",
+          "to": "fulfilOrder/marker:warehouse-routing#1",
+          "kind": "flow"
+        },
+        {
+          "id": "fulfilOrder/marker:warehouse-routing#1->fulfilOrder/activity:pickWarehouse#1:patched",
+          "from": "fulfilOrder/marker:warehouse-routing#1",
+          "to": "fulfilOrder/activity:pickWarehouse#1",
+          "arm": "patched",
+          "label": "patched",
+          "kind": "flow"
+        },
+        {
+          "id": "fulfilOrder/marker:warehouse-routing#1->fulfilOrder/activity:reserveStock#1:original",
+          "from": "fulfilOrder/marker:warehouse-routing#1",
+          "to": "fulfilOrder/activity:reserveStock#1",
+          "arm": "original",
+          "label": "original",
+          "kind": "flow"
+        },
+        {
+          "id": "fulfilOrder/activity:pickWarehouse#1->fulfilOrder/activity:reserveStockV2#1",
+          "from": "fulfilOrder/activity:pickWarehouse#1",
+          "to": "fulfilOrder/activity:reserveStockV2#1",
+          "kind": "flow"
+        },
+        {
+          "id": "fulfilOrder/activity:reserveStockV2#1->fulfilOrder/activity:shipOrder#1",
+          "from": "fulfilOrder/activity:reserveStockV2#1",
+          "to": "fulfilOrder/activity:shipOrder#1",
+          "kind": "flow"
+        },
+        {
+          "id": "fulfilOrder/activity:reserveStock#1->fulfilOrder/activity:shipOrder#1",
+          "from": "fulfilOrder/activity:reserveStock#1",
+          "to": "fulfilOrder/activity:shipOrder#1",
+          "kind": "flow"
+        },
+        {
+          "id": "fulfilOrder/activity:shipOrder#1->fulfilOrder/marker:settle-before-mail#1",
+          "from": "fulfilOrder/activity:shipOrder#1",
+          "to": "fulfilOrder/marker:settle-before-mail#1",
+          "kind": "flow"
+        },
+        {
+          "id": "fulfilOrder/marker:settle-before-mail#1->fulfilOrder/marker:settle-before-mail#1:patched/timer#1:patched",
+          "from": "fulfilOrder/marker:settle-before-mail#1",
+          "to": "fulfilOrder/marker:settle-before-mail#1:patched/timer#1",
+          "arm": "patched",
+          "label": "patched",
+          "kind": "flow"
+        },
+        {
+          "id": "fulfilOrder/marker:settle-before-mail#1->fulfilOrder/activity:emailTracking#1:original",
+          "from": "fulfilOrder/marker:settle-before-mail#1",
+          "to": "fulfilOrder/activity:emailTracking#1",
+          "arm": "original",
+          "label": "original",
+          "kind": "flow"
+        },
+        {
+          "id": "fulfilOrder/marker:settle-before-mail#1:patched/timer#1->fulfilOrder/activity:emailTracking#1",
+          "from": "fulfilOrder/marker:settle-before-mail#1:patched/timer#1",
+          "to": "fulfilOrder/activity:emailTracking#1",
+          "kind": "flow"
+        }
+      ],
+      "handlers": []
+    }
+  ],
+  "diagnostics": []
+}

@@ -1,0 +1,165 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://workflow-steps.dev/schema/ir-1.0.json",
+  "title": "workflow-steps IR",
+  "description": "The step graph of one or more Temporal TypeScript workflows. See docs/ir.md.",
+  "type": "object",
+  "required": ["irVersion", "generator", "workflows", "diagnostics"],
+  "additionalProperties": false,
+  "properties": {
+    "irVersion": { "type": "string", "pattern": "^1\\.[0-9]+$" },
+    "generator": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": { "name": { "type": "string" }, "version": { "type": "string" } }
+    },
+    "workflows": { "type": "array", "items": { "$ref": "#/definitions/workflow" } },
+    "diagnostics": { "type": "array", "items": { "$ref": "#/definitions/diagnostic" } }
+  },
+  "definitions": {
+    "unknown": {
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "enum": ["computed-name", "unresolved-import", "depth-limit", "query-step", "unresolved-handler"] },
+        "message": { "type": "string" }
+      }
+    },
+    "loc": {
+      "type": "object",
+      "required": ["file", "line", "endLine"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "site": {
+      "type": "object",
+      "required": ["file", "pos", "end", "via"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "pos": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 0 },
+        "via": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "pos", "end", "fnPos"],
+            "additionalProperties": false,
+            "properties": {
+              "file": { "type": "string" },
+              "pos": { "type": "integer", "minimum": 0 },
+              "end": { "type": "integer", "minimum": 0 },
+              "fnPos": { "type": "integer", "minimum": 0 },
+              "ref": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "kind", "label", "labelSource", "loc"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["start", "activity", "child", "timer", "wait", "signal", "decision", "marker", "continue-as-new", "end", "unknown"] },
+        "subtype": { "type": "string" },
+        "label": { "type": "string" },
+        "labelSource": { "enum": ["summary", "comment", "adapter", "derived"] },
+        "detail": { "type": "string" },
+        "name": { "type": "string" },
+        "summary": { "type": "string" },
+        "durationMs": { "type": "number" },
+        "timeout": { "const": true },
+        "arms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "additionalProperties": false,
+            "properties": { "id": { "type": "string" }, "label": { "type": "string" }, "region": { "type": "string" } }
+          }
+        },
+        "waitsFor": { "type": "array", "items": { "type": "string" } },
+        "unknown": { "$ref": "#/definitions/unknown" },
+        "region": { "type": "string" },
+        "loc": { "$ref": "#/definitions/loc" },
+        "sites": { "type": "array", "items": { "$ref": "#/definitions/site" } }
+      }
+    },
+    "region": {
+      "type": "object",
+      "required": ["id", "kind", "label", "children", "loc"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["arm", "loop", "parallel", "race", "try", "compensation", "scope", "handler", "group"] },
+        "subtype": { "type": "string" },
+        "label": { "type": "string" },
+        "detail": { "type": "string" },
+        "parent": { "type": "string" },
+        "children": { "type": "array", "items": { "type": "string" } },
+        "of": { "type": "string" },
+        "loc": { "$ref": "#/definitions/loc" }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": ["id", "from", "to", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "arm": { "type": "string" },
+        "label": { "type": "string" },
+        "kind": { "enum": ["flow", "loop-back"] }
+      }
+    },
+    "handler": {
+      "type": "object",
+      "required": ["id", "kind", "loc"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "enum": ["signal", "query", "update"] },
+        "name": { "type": "string" },
+        "region": { "type": "string" },
+        "unknown": { "$ref": "#/definitions/unknown" },
+        "loc": { "$ref": "#/definitions/loc" }
+      }
+    },
+    "workflow": {
+      "type": "object",
+      "required": ["name", "loc", "body", "nodes", "regions", "edges", "handlers"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "loc": { "$ref": "#/definitions/loc" },
+        "body": { "type": "array", "items": { "type": "string" } },
+        "nodes": { "type": "array", "items": { "$ref": "#/definitions/node" } },
+        "regions": { "type": "array", "items": { "$ref": "#/definitions/region" } },
+        "edges": { "type": "array", "items": { "$ref": "#/definitions/edge" } },
+        "handlers": { "type": "array", "items": { "$ref": "#/definitions/handler" } }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": ["severity", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "severity": { "enum": ["info", "warning"] },
+        "message": { "type": "string" },
+        "file": { "type": "string" },
+        "line": { "type": "integer" }
+      }
+    }
+  }
+}
