@@ -380,7 +380,7 @@ section("adapters: a wrapper SDK read through config");
   const appr = acme.nodes.find((n) => n.subtype === "approval");
   check("a callee rule maps humanApproval to a wait with its own arms", appr?.kind === "wait" && appr?.label === "Large order" && arms(appr) === "approved/rejected", appr);
   const bare = analyseFiles({ paths: [join(here, "fixtures/temporal/acme-order.ts")], root: join(here, "fixtures/temporal") }).workflows[0]!;
-  check("without the config a wrapper call is unknown, and says to write an adapter rule", kinds(bare).filter((k) => k !== "decision").join() === "unknown,unknown,unknown,timer,unknown" && steps(bare)[0]?.unknown?.message.includes("docs/adapters.md"), kinds(bare));
+  check("without the config a wrapper call is unknown, and says to write an adapter rule", kinds(bare).filter((k) => k !== "decision").join() === "unknown,unknown,unknown,timer,unknown" && !!steps(bare)[0]?.unknown?.message.includes("docs/adapters.md"), kinds(bare));
   check("patterns: * is one segment, ** any number, | alternatives", matchPath("actions.*", ["actions", "x"]) && !matchPath("actions.*", ["actions", "x", "y"]) && matchPath("objects.*.**.take|count", ["objects", "order", "where", "where", "count"]) && !matchPath("objects.*.**.take", ["objects", "order", "where"]));
 
   const fnRule: StepsConfig = { rules: [{ match: (c) => c.member === "enqueue", kind: "signal", build: (c) => ({ label: `Enqueue ${c.h.template(c.args[0]) ?? "job"}`, name: "enqueue" }) }, { match: { callee: "metrics.*" }, ignore: true }] };
