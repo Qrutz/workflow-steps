@@ -130,6 +130,8 @@ interface FileInfo {
   temporal: boolean;
   /** Imports a value from the client, worker, activity or testing packages and none from a workflow module. */
   host: boolean;
+  /** Imports both a workflow module and the worker, activity or testing package. */
+  mixed?: boolean;
 }
 
 /** The call a function body is walked for: its arguments, where they were written, and what they started. */
@@ -338,8 +340,9 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (ts.isExportAssignment(st) && !st.isExportEquals && ts.isIdentifier(st.expression)) info.exports.set("default", { local: st.expression.text });
     }
     collectDecls(sf.statements, info.scope);
-    // Activity, worker and test code never runs in the workflow sandbox, whatever else it imports. A client import beside a workflow import is usually an enum.
-    if (hard) info.temporal = false; else if (info.temporal) info.host = false;
+    // Activity, worker and test code does not run in the workflow sandbox. A file that also imports a workflow module may still hold a workflow.
+    // One file can hold a workflow and its worker: then only steps that resolve count, and nothing is guessed.
+    if (info.temporal) { info.host = false; info.mixed = hard; }
     return info;
   }
 
@@ -1420,7 +1423,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const callee = call.expression;
     if (!ts.isPropertyAccessExpression(callee)) return null;
     // A guess by name is only made in code that is tied to Temporal: `handle.result()` in client code is not a workflow's wait.
-    if (!ctx.wf.honest && !ctx.scope.file.temporal) return null;
+    if (!ctx.wf.honest) return null;
     const m = callee.name.text;
     const owner = chainOf(callee.expression, ctx.scope);
     if (owner && (owner.root.t === "ext" && owner.segs.length === 1 && owner.root.module === null && /^[A-Z]/.test(owner.segs[0]!.name))) return null; // a global class: AbortSignal.x
@@ -1584,6 +1587,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const t = triggerWait(e, anchor, ctx); if (t) return [t];
       // `await work`: a promise started earlier is joined here.
       const p = takePending(e.text, ctx); if (p) return p;
+      // `await timer` on an instance of a class: what it waits for is inside the class.
+      const c = chainOf(e, ctx.scope);
+      if (c && c.root.t === "instance" && c.segs.length === 0 && ctx.wf.honest) {
+        return [unknownItem(`Wait for ${words(e.text)}`, `not followed: awaits an instance of ${c.root.decl.name?.text ?? "a class"}`, `the workflow awaits an instance of ${c.root.decl.name?.text ?? "a class"}; what that waits for is inside the class and is not followed`, e, anchor, ctx)];
+      }
     }
     // `await CancellationScope.current().cancelRequested`: parked until the run is cancelled.
     if (awaited && ts.isPropertyAccessExpression(e) && e.name.text === "cancelRequested" && isT(chainOf(e.expression, ctx.scope), "CancellationScope.current")) {
@@ -1708,7 +1716,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       else if (mname && !BUILTIN_METHODS.has(mname) && r.param && chain.segs.length === 1 && ctx.inHelper && how === true) why = `"${clip(text(callee), 40)}" is a method of a value passed in`;
     } else if (r.t === "ext" && r.module !== null && !isTemporalModule(r.module) && how === true && !hasCb) why = `it is imported from "${r.module}", which the analyser does not read`;
     else if (r.t === "unresolved") why = `the import "${r.spec}" could not be resolved`;
-    else if (r.t === "instance" || r.t === "class") why = mname && BUILTIN_METHODS.has(mname) ? null : `"${clip(text(callee), 40)}" is a class member that could not be followed`;
+    else if (r.t === "instance" || r.t === "class") why = hasCb || (mname && BUILTIN_METHODS.has(mname)) ? null : `"${clip(text(callee), 40)}" is a class member that could not be followed`;
     else if (r.t === "fn" && chain.segs.length > 0 && how === true && !(mname && BUILTIN_METHODS.has(mname))) why = `it is called on what "${r.ref.name}" returns, which could not be followed`;
     if (!why) return null;
     const name = mname ?? (ts.isIdentifier(callee) ? callee.text : "call");
@@ -2018,7 +2026,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
     const lost = opaqueItem(call, chain, anchor, ctx, how, cbItems.length > 0);
     // A callback handed to something the analyser cannot see into: its steps are drawn, inside a frame that names the wrapper.
-    const outside = !!chain && ((chain.root.t === "ext" && chain.root.module !== null && !isTemporalModule(chain.root.module)) || chain.root.t === "unresolved" || (chain.root.t === "local" && (ts.isIdentifier(unwrapExpr(callee)) || (!!mname && !BUILTIN_METHODS.has(mname)))));
+    const outside = !!chain && ((chain.root.t === "ext" && chain.root.module !== null && !isTemporalModule(chain.root.module)) || chain.root.t === "unresolved" || chain.root.t === "instance" || (chain.root.t === "local" && (ts.isIdentifier(unwrapExpr(callee)) || (!!mname && !BUILTIN_METHODS.has(mname)))));
     if (cbItems.length > 0 && outside && ctx.wf.honest && !(cbItems.length === 1 && cbItems[0]!.t === "group" && cbItems[0]!.c.subtype === "callback")) {
       const name = mname ?? (ts.isIdentifier(unwrapExpr(callee)) ? (unwrapExpr(callee) as ts.Identifier).text : "wrapper");
       const frame: Item = { t: "group", c: { kind: "group", subtype: "callback", label: cap(words(name)), detail: `a callback passed to ${clip(text(callee), 40)}, which the analyser cannot see into`, loc: locOf(anchor) }, body: { items: cbItems, ends: false } };
@@ -2843,7 +2851,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   for (const c of candidates) {
     const file = c.ref.scope.file;
     deferred.clear(); pushed.clear();
-    const wf: WfState = { handlers: [], handlerNodes: new Set(), handlerWrites: new Map(), honest: file.temporal || !!explicit?.includes(c.name) };
+    const wf: WfState = { handlers: [], handlerNodes: new Set(), handlerWrites: new Map(), honest: (file.temporal && !file.mixed) || !!explicit?.includes(c.name) };
     const ctx: Ctx = { scope: file.scope, inline: new Set([c.ref.fn]), inHelper: false, via: [], depth: 0, wf };
     if (c.ref.fn.body) prepassHandlers(c.ref.fn.body, { ...ctx, scope: newScope(file.scope) });
     const seq = bodySeq(c.ref, ctx, false);
@@ -2882,7 +2890,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     // Not silent about what was skipped: functions in workflow modules with nothing to draw.
     const quiet = new Map<FileInfo, string[]>();
     for (const f of found) {
-      if (listed.includes(f) || inlined.has(f.ref.fn) || !f.file.temporal || f.real + f.unknown > 0) continue;
+      if (listed.includes(f) || inlined.has(f.ref.fn) || !f.file.temporal || f.file.mixed || f.real + f.unknown > 0) continue;
       if (!(ts.getModifiers(f.ref.fn as ts.FunctionDeclaration) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) continue;
       quiet.set(f.file, [...(quiet.get(f.file) ?? []), f.name]);
     }
