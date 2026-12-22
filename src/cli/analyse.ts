@@ -80,7 +80,7 @@ export async function runAnalyse(argv: string[], io: Io): Promise<number> {
     const files = outputFiles(ir, { format, ...mopts });
     const dir = resolve(io.cwd, outDir);
     const shown = (name: string) => slash(join(outDir, name));
-    const prune = !args.flags.has("workflow"); // with --workflow, other workflows' files are not leftovers
+    const prune = !has("workflow"); // with --workflow, other workflows' files are not leftovers
     const done = has("check") ? checkOutputs(dir, files, format, prune) : writeOutputs(dir, files, format, prune);
     result.files = done.map((f) => ({ path: shown(f.name), status: f.status }));
     if (has("check")) {
