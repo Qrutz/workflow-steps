@@ -216,6 +216,8 @@ interface WfState {
   honest: boolean;
   /** The workflow function itself calls a function it was handed: it is a wrapper, drawn whole only where it is called. */
   higherOrder?: boolean;
+  /** Helper calls followed so far (see MAX_INLINES). */
+  inlines?: number;
 }
 
 // ─── Paths (forward slashes, no node:path so the core runs anywhere) ─────────────
@@ -270,7 +272,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   const temporalModules = new Set([TEMPORAL, ...(config.temporalModules ?? [])]);
   const rules = config.rules ?? [];
   const passthrough = new Set(["String", "Number", "Boolean", ...(config.passthrough ?? [])]);
-  const maxDepth = config.maxDepth ?? 8;
+  const maxDepth = config.maxDepth ?? 16;
+  // One workflow follows at most this many helper calls. Past it a helper is marked, not drawn:
+  // a guard against helpers that fan out, not a limit real code is expected to reach.
+  const MAX_INLINES = 4000;
   const withSites = opts.sites !== false;
   const entries = opts.entries.map(normPath);
   const root = opts.root ? normPath(opts.root) : commonDir(entries);
@@ -1939,7 +1944,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
 
     // A helper: inline its steps. Its parameters stand for this call's arguments, so a
     // callback or an activity handed in is followed where the helper calls it.
-    if (helper && !(helper.outer ?? ctx.inline).has(helper.fn) && spec === null && ctx.depth < maxDepth) {
+    if (helper && !(helper.outer ?? ctx.inline).has(helper.fn) && spec === null && ctx.depth < maxDepth && (ctx.wf.inlines ?? 0) < MAX_INLINES) {
+      ctx.wf.inlines = (ctx.wf.inlines ?? 0) + 1;
       inlined.add(helper.fn);
       const out: Item[] = [];
       const pend = new Map<number, { list: Item[]; items: Item[] }>();
@@ -1983,7 +1989,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
 
     if (helper && !ctx.inline.has(helper.fn)) {
       if (!fnHasStep(helper, ctx)) return argItems;
-      const node: Draft = { kind: "unknown", key: "unknown", label: cap(words(helper.name)), labelSource: "derived", detail: `helper calls nested deeper than ${maxDepth}`, unknown: { code: "depth-limit", message: `helper calls are followed ${maxDepth} levels deep; this one is deeper` }, loc: locOf(anchor), callee: `helper:${helper.name}` };
+      const over = ctx.depth < maxDepth;
+      const node: Draft = { kind: "unknown", key: "unknown", label: cap(words(helper.name)), labelSource: "derived", detail: over ? `more than ${MAX_INLINES} helper calls` : `helper calls nested deeper than ${maxDepth}`, unknown: { code: "depth-limit", message: over ? `at most ${MAX_INLINES} helper calls are followed in one workflow; this one is past that` : `helper calls are followed ${maxDepth} levels deep; this one is deeper` }, loc: locOf(anchor), callee: `helper:${helper.name}` };
       return [...argItems, sited({ t: "node", node }, call, ctx)];
     }
     // Recursion: the helper (or the workflow) calling itself. Its steps are already drawn
@@ -2054,12 +2061,21 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   }
 
   /** Does a helper hold a step anywhere below it? Used only at the depth limit. */
-  function fnHasStep(h: FnRef, ctx: Ctx): boolean {
+  // Does this function reach a step, itself or through the helpers it calls? Asked where a
+  // helper is not followed, so one that only calls other helpers is still marked.
+  function fnHasStep(h: FnRef, ctx: Ctx, seen = new Set<ts.Node>()): boolean {
+    if (seen.has(h.fn)) return false;
+    seen.add(h.fn);
     let found = false;
     const scope = newScope(h.scope);
     const visit = (x: ts.Node) => {
       if (found) return;
-      if (ts.isCallExpression(x)) { const s = specOf(x, { ...ctx, scope }); if (s && s.t !== "quiet" && s.t !== "wrapper") { found = true; return; } }
+      if (ts.isCallExpression(x)) {
+        const s = specOf(x, { ...ctx, scope });
+        if (s && s.t !== "quiet" && s.t !== "wrapper") { found = true; return; }
+        const ch = s ? null : chainOf(x.expression, scope);
+        if (ch && ch.root.t === "fn" && ch.segs.length === 0 && fnHasStep(ch.root.ref, ctx, seen)) { found = true; return; }
+      }
       ts.forEachChild(x, visit);
     };
     if (h.fn.body) visit(h.fn.body);

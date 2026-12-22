@@ -81,7 +81,7 @@ A node other than a `decision` can have `arms`: a `wait` with a timeout has `rec
 |---|---|
 | `computed-name` | The activity, member or message name is a run-time value (`acts[name]()`). |
 | `unresolved-import` | The called function is imported from a project file that could not be read. |
-| `depth-limit` | Helper calls nested deeper than the analyser follows (default 8). |
+| `depth-limit` | Helper calls nested deeper than the analyser follows (default 16), or past the 4000 helper calls followed in one workflow. |
 | `query-step` | A step inside a query handler. Temporal does not allow it. |
 | `unresolved-handler` | A `setHandler` whose definition is not a visible `defineSignal` / `defineUpdate` / `defineQuery`. The handler's `kind` is then a placeholder (`signal`): the real kind is not known. |
 | `opaque-call` | (1.1) An awaited call the analyser cannot follow: a function received as a parameter, a function imported from a package, a class member it could not resolve, an awaited class instance, or closures kept in a list that nobody is seen to run. It may run steps. Nothing proves it does not. The message says which case, and points to `docs/adapters.md` for package calls. |

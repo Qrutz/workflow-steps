@@ -335,6 +335,13 @@ section("helpers: inlined when they hold steps, invisible when they do not");
 
   const deep = analyseSource(`${PRELUDE}\nasync function a() { await b(); }\nasync function b() { await c(); }\nasync function c() { await charge(1); }\nexport async function main() { await a(); }`, { config: { maxDepth: 2 } }).workflows[0]!;
   check("past the depth limit a helper with steps is unknown, not dropped", deep.nodes.some((n) => n.kind === "unknown" && n.unknown?.code === "depth-limit"), deep.nodes);
+  const deeper = analyseSource(`${PRELUDE}\nasync function a() { await b(); }\nasync function b() { await c(); }\nasync function c() { await d(); }\nasync function d() { await charge(1); }\nexport async function main() { await a(); }`, { config: { maxDepth: 2 } }).workflows[0]!;
+  check("past the depth limit a helper that only calls helpers with steps is unknown too", deeper.nodes.some((n) => n.unknown?.code === "depth-limit"), deeper.nodes.map((n) => n.label));
+  const chain = (n: number, calls: number) => `${PRELUDE}\n${Array.from({ length: n }, (_, i) => `async function h${i}() { ${i === n - 1 ? "await charge(1);" : `await h${i + 1}(); `.repeat(calls)} }`).join("\n")}\nexport async function main() { await h0(); }`;
+  const twelve = analyseSource(chain(12, 1)).workflows[0]!;
+  check("twelve helpers deep is followed by default", steps(twelve).some((n) => n.name === "charge") && !twelve.nodes.some((n) => n.kind === "unknown"), twelve.nodes.map((n) => n.label));
+  const fan = analyseSource(chain(14, 2)).workflows[0]!;
+  check("helpers that fan out stop at the helper-call budget and say so", fan.nodes.some((n) => n.unknown?.code === "depth-limit" && n.unknown.message.includes("helper calls are followed in one workflow")) && fan.nodes.length < 20000, fan.nodes.length);
 }
 
 section("unknown: drawn with a reason, never guessed");
