@@ -99,7 +99,7 @@ section("activities");
   check("a namespace import of the SDK is followed", kinds(viaNs).join(",") === "activity,timer", kinds(viaNs));
 
   const foreign = analyseSource(`import { sleep } from "some-delay-lib";\nimport { proxyActivities } from "@temporalio/workflow";\nconst { a } = proxyActivities<any>({});\nexport async function main() { await sleep(5); await a(); }`).workflows[0]!;
-  check("a function of the same name from another package is not a step", kinds(foreign).join(",") === "activity", kinds(foreign));
+  check("a function of the same name from another package is not a timer: awaited, it is unknown", kinds(foreign).join(",") === "unknown,activity" && steps(foreign)[0]?.unknown?.code === "opaque-call", kinds(foreign));
 
   const shadow = one(`await sleep(5); await charge(1);`, `async function sleep(n: number) { return n; }`);
   check("a local function shadows the SDK name", kinds(shadow).join(",") === "activity", kinds(shadow));
@@ -305,7 +305,7 @@ section("helpers: inlined when they hold steps, invisible when they do not");
 {
   const helper = one(`await stamp(input); await noisy(); const s = describe(input);`,
     `async function stamp(o: any) { if (o.done) return; await charge(o); }\nasync function noisy() { log.info("x"); }\nconst describe = (o: any) => String(o);`);
-  check("a helper with one step is that step, its early-return guard dropped", steps(helper).length === 1 && steps(helper)[0]!.name === "charge" && !has(helper, "decision"), helper.nodes.map((n) => n.label));
+  check("a helper's early return is a decision: the step after it is conditional", steps(helper).filter((n) => n.kind !== "decision").length === 1 && steps(helper).some((n) => n.name === "charge") && has(helper, "decision") && !has(helper, "end"), helper.nodes.map((n) => n.label));
 
   const twice = one(`// Reserve stock\n  await move(input, -1);\n  await charge(1);\n  await move(input, 1);`, `async function move(order: any, by: number) { await audit(order); await ship(by); }`);
   const groups = region(twice, "group");
@@ -359,8 +359,9 @@ export async function tell(id: string) { await notify(id); }
 export async function pureHelper(id: string) { return id.trim(); }
 export function notAsync() { return 1; }
 async function internal() { await charge(1); }`);
-  check("exported async functions with steps are the workflows", multi.workflows.map((w) => w.name).join() === "shipOrder,refundOrder", multi.workflows.map((w) => w.name));
-  check("an exported helper another workflow inlines is not a workflow", !multi.workflows.some((w) => w.name === "tell"));
+  check("exported functions with steps are the workflows, one another workflow also calls included", multi.workflows.map((w) => w.name).join() === "shipOrder,refundOrder,tell", multi.workflows.map((w) => w.name));
+  const helperFile = analyseSource(`${PRELUDE}\nimport { tell } from "./helpers";\nexport async function shipOrder(id: string) { await ship(id); await tell(id); }`, { files: { "helpers.ts": `${PRELUDE}\nexport async function tell(id: string) { await notify(id); }` } });
+  check("an exported helper in a file with no workflow of its own is not a workflow", helperFile.workflows.map((w) => w.name).join() === "shipOrder", helperFile.workflows.map((w) => w.name));
   check("the title is the first sentence of the comment above", multi.workflows[0]?.title === "Ship one order", multi.workflows[0]?.title);
   const named = analyseSource(`${PRELUDE}\nexport async function a() { await charge(1); }\nexport async function tell(id: string) { await notify(id); }\nexport async function b() { await tell("x"); }`, { workflows: ["tell", "a"] });
   check("an explicit list picks and orders them", named.workflows.map((w) => w.name).join() === "tell,a", named.workflows.map((w) => w.name));
@@ -379,7 +380,7 @@ section("adapters: a wrapper SDK read through config");
   const appr = acme.nodes.find((n) => n.subtype === "approval");
   check("a callee rule maps humanApproval to a wait with its own arms", appr?.kind === "wait" && appr?.label === "Large order" && arms(appr) === "approved/rejected", appr);
   const bare = analyseFiles({ paths: [join(here, "fixtures/temporal/acme-order.ts")], root: join(here, "fixtures/temporal") }).workflows[0]!;
-  check("without the config the same file shows only what Temporal defines", kinds(bare).join() === "decision,decision,timer", kinds(bare));
+  check("without the config a wrapper call is unknown, and says to write an adapter rule", kinds(bare).filter((k) => k !== "decision").join() === "unknown,unknown,unknown,timer,unknown" && steps(bare)[0]?.unknown?.message.includes("docs/adapters.md"), kinds(bare));
   check("patterns: * is one segment, ** any number, | alternatives", matchPath("actions.*", ["actions", "x"]) && !matchPath("actions.*", ["actions", "x", "y"]) && matchPath("objects.*.**.take|count", ["objects", "order", "where", "where", "count"]) && !matchPath("objects.*.**.take", ["objects", "order", "where"]));
 
   const fnRule: StepsConfig = { rules: [{ match: (c) => c.member === "enqueue", kind: "signal", build: (c) => ({ label: `Enqueue ${c.h.template(c.args[0]) ?? "job"}`, name: "enqueue" }) }, { match: { callee: "metrics.*" }, ignore: true }] };

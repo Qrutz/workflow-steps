@@ -23,7 +23,7 @@
       "required": ["code", "message"],
       "additionalProperties": false,
       "properties": {
-        "code": { "enum": ["computed-name", "unresolved-import", "depth-limit", "query-step", "unresolved-handler"] },
+        "code": { "enum": ["computed-name", "unresolved-import", "depth-limit", "query-step", "unresolved-handler", "opaque-call"] },
         "message": { "type": "string" }
       }
     },

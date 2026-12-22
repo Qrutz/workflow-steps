@@ -14,8 +14,10 @@
       },
       "body": [
         "acmeOrder/start",
+        "acmeOrder/unknown#1",
         "acmeOrder/decision#1",
-        "acmeOrder/timer#1"
+        "acmeOrder/timer#1",
+        "acmeOrder/unknown#2"
       ],
       "nodes": [
         {
@@ -29,6 +31,30 @@
             "line": 7,
             "endLine": 18
           }
+        },
+        {
+          "id": "acmeOrder/unknown#1",
+          "kind": "unknown",
+          "label": "Reserve",
+          "labelSource": "derived",
+          "detail": "not followed: it is imported from \"@acme/workflow\", which the analyser does not read",
+          "unknown": {
+            "code": "opaque-call",
+            "message": "this call is awaited and may run steps, but it is imported from \"@acme/workflow\", which the analyser does not read. Name it or ignore it with an adapter rule (docs/adapters.md)."
+          },
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 8,
+            "endLine": 8
+          },
+          "sites": [
+            {
+              "file": "acme-order.ts",
+              "pos": 343,
+              "end": 386,
+              "via": []
+            }
+          ]
         },
         {
           "id": "acmeOrder/decision#1",
@@ -55,12 +81,37 @@
           ]
         },
         {
+          "id": "acmeOrder/decision#1:yes/unknown#1",
+          "kind": "unknown",
+          "label": "Human approval",
+          "labelSource": "derived",
+          "detail": "not followed: it is imported from \"@acme/workflow\", which the analyser does not read",
+          "unknown": {
+            "code": "opaque-call",
+            "message": "this call is awaited and may run steps, but it is imported from \"@acme/workflow\", which the analyser does not read. Name it or ignore it with an adapter rule (docs/adapters.md)."
+          },
+          "region": "acmeOrder/decision#1:yes",
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 10,
+            "endLine": 10
+          },
+          "sites": [
+            {
+              "file": "acme-order.ts",
+              "pos": 437,
+              "end": 487,
+              "via": []
+            }
+          ]
+        },
+        {
           "id": "acmeOrder/decision#1:yes/decision#1",
           "kind": "decision",
           "subtype": "if",
-          "label": "Ok?",
+          "label": "Not ok?",
           "labelSource": "derived",
-          "detail": "continue unless not ok",
+          "detail": "not ok",
           "region": "acmeOrder/decision#1:yes",
           "loc": {
             "file": "acme-order.ts",
@@ -70,22 +121,47 @@
           "arms": [
             {
               "id": "yes",
-              "label": "yes"
+              "label": "yes",
+              "region": "acmeOrder/decision#1:yes/decision#1:yes"
             },
             {
               "id": "no",
-              "label": "no",
-              "region": "acmeOrder/decision#1:yes/decision#1:no"
+              "label": "no"
             }
           ]
         },
         {
-          "id": "acmeOrder/decision#1:yes/decision#1:no/end#1",
+          "id": "acmeOrder/decision#1:yes/decision#1:yes/unknown#1",
+          "kind": "unknown",
+          "label": "Release",
+          "labelSource": "derived",
+          "detail": "not followed: it is imported from \"@acme/workflow\", which the analyser does not read",
+          "unknown": {
+            "code": "opaque-call",
+            "message": "this call is awaited and may run steps, but it is imported from \"@acme/workflow\", which the analyser does not read. Name it or ignore it with an adapter rule (docs/adapters.md)."
+          },
+          "region": "acmeOrder/decision#1:yes/decision#1:yes",
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 12,
+            "endLine": 12
+          },
+          "sites": [
+            {
+              "file": "acme-order.ts",
+              "pos": 516,
+              "end": 559,
+              "via": []
+            }
+          ]
+        },
+        {
+          "id": "acmeOrder/decision#1:yes/decision#1:yes/end#1",
           "kind": "end",
           "subtype": "return",
           "label": "End",
           "labelSource": "derived",
-          "region": "acmeOrder/decision#1:yes/decision#1:no",
+          "region": "acmeOrder/decision#1:yes/decision#1:yes",
           "loc": {
             "file": "acme-order.ts",
             "line": 11,
@@ -112,6 +188,30 @@
               "via": []
             }
           ]
+        },
+        {
+          "id": "acmeOrder/unknown#2",
+          "kind": "unknown",
+          "label": "Ship",
+          "labelSource": "derived",
+          "detail": "not followed: it is imported from \"@acme/workflow\", which the analyser does not read",
+          "unknown": {
+            "code": "opaque-call",
+            "message": "this call is awaited and may run steps, but it is imported from \"@acme/workflow\", which the analyser does not read. Name it or ignore it with an adapter rule (docs/adapters.md)."
+          },
+          "loc": {
+            "file": "acme-order.ts",
+            "line": 17,
+            "endLine": 17
+          },
+          "sites": [
+            {
+              "file": "acme-order.ts",
+              "pos": 622,
+              "end": 641,
+              "via": []
+            }
+          ]
         }
       ],
       "regions": [
@@ -120,6 +220,7 @@
           "kind": "arm",
           "label": "yes",
           "children": [
+            "acmeOrder/decision#1:yes/unknown#1",
             "acmeOrder/decision#1:yes/decision#1"
           ],
           "of": "acmeOrder/decision#1",
@@ -130,12 +231,13 @@
           }
         },
         {
-          "id": "acmeOrder/decision#1:yes/decision#1:no",
+          "id": "acmeOrder/decision#1:yes/decision#1:yes",
           "kind": "arm",
-          "label": "no",
+          "label": "yes",
           "parent": "acmeOrder/decision#1:yes",
           "children": [
-            "acmeOrder/decision#1:yes/decision#1:no/end#1"
+            "acmeOrder/decision#1:yes/decision#1:yes/unknown#1",
+            "acmeOrder/decision#1:yes/decision#1:yes/end#1"
           ],
           "of": "acmeOrder/decision#1:yes/decision#1",
           "loc": {
@@ -147,15 +249,21 @@
       ],
       "edges": [
         {
-          "id": "acmeOrder/start->acmeOrder/decision#1",
+          "id": "acmeOrder/start->acmeOrder/unknown#1",
           "from": "acmeOrder/start",
+          "to": "acmeOrder/unknown#1",
+          "kind": "flow"
+        },
+        {
+          "id": "acmeOrder/unknown#1->acmeOrder/decision#1",
+          "from": "acmeOrder/unknown#1",
           "to": "acmeOrder/decision#1",
           "kind": "flow"
         },
         {
-          "id": "acmeOrder/decision#1->acmeOrder/decision#1:yes/decision#1:yes",
+          "id": "acmeOrder/decision#1->acmeOrder/decision#1:yes/unknown#1:yes",
           "from": "acmeOrder/decision#1",
-          "to": "acmeOrder/decision#1:yes/decision#1",
+          "to": "acmeOrder/decision#1:yes/unknown#1",
           "arm": "yes",
           "label": "yes",
           "kind": "flow"
@@ -169,19 +277,37 @@
           "kind": "flow"
         },
         {
-          "id": "acmeOrder/decision#1:yes/decision#1->acmeOrder/decision#1:yes/decision#1:no/end#1:no",
+          "id": "acmeOrder/decision#1:yes/unknown#1->acmeOrder/decision#1:yes/decision#1",
+          "from": "acmeOrder/decision#1:yes/unknown#1",
+          "to": "acmeOrder/decision#1:yes/decision#1",
+          "kind": "flow"
+        },
+        {
+          "id": "acmeOrder/decision#1:yes/decision#1->acmeOrder/decision#1:yes/decision#1:yes/unknown#1:yes",
           "from": "acmeOrder/decision#1:yes/decision#1",
-          "to": "acmeOrder/decision#1:yes/decision#1:no/end#1",
+          "to": "acmeOrder/decision#1:yes/decision#1:yes/unknown#1",
+          "arm": "yes",
+          "label": "yes",
+          "kind": "flow"
+        },
+        {
+          "id": "acmeOrder/decision#1:yes/decision#1->acmeOrder/timer#1:no",
+          "from": "acmeOrder/decision#1:yes/decision#1",
+          "to": "acmeOrder/timer#1",
           "arm": "no",
           "label": "no",
           "kind": "flow"
         },
         {
-          "id": "acmeOrder/decision#1:yes/decision#1->acmeOrder/timer#1:yes",
-          "from": "acmeOrder/decision#1:yes/decision#1",
-          "to": "acmeOrder/timer#1",
-          "arm": "yes",
-          "label": "yes",
+          "id": "acmeOrder/decision#1:yes/decision#1:yes/unknown#1->acmeOrder/decision#1:yes/decision#1:yes/end#1",
+          "from": "acmeOrder/decision#1:yes/decision#1:yes/unknown#1",
+          "to": "acmeOrder/decision#1:yes/decision#1:yes/end#1",
+          "kind": "flow"
+        },
+        {
+          "id": "acmeOrder/timer#1->acmeOrder/unknown#2",
+          "from": "acmeOrder/timer#1",
+          "to": "acmeOrder/unknown#2",
           "kind": "flow"
         }
       ],
