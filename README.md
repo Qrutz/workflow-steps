@@ -64,7 +64,7 @@ npm i -D workflow-steps
 npx workflow-steps src/workflows
 ```
 
-Node 20 or later. Give it files or directories. A repository root is fine: client, worker, activity and test files are left out, and barrel files are followed. Every exported function that holds at least one Temporal step is a workflow. `--workflow <name>` picks one. The exact rule: [docs/detection.md](docs/detection.md).
+Not on npm yet: until it is, use `npm i -D github:Qrutz/workflow-steps` (the `npx workflow-steps` commands then work as written). Node 20 or later. Give it files or directories. A repository root is fine: client, worker, activity and test files are left out, and barrel files are followed. Every exported function that holds at least one Temporal step is a workflow. `--workflow <name>` picks one. The exact rule: [docs/detection.md](docs/detection.md).
 
 ## 1. Draw a Temporal workflow as a flowchart
 
