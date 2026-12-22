@@ -8,7 +8,7 @@ import type { Dirent } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import { analyseProject } from "./analyse.js";
+import { analyseProject, HOST_MODULES, NEUTRAL_MODULES } from "./analyse.js";
 import type { Host } from "./analyse.js";
 import type { StepsConfig } from "./config.js";
 import type { StepsIR } from "./ir.js";
@@ -38,8 +38,11 @@ export function fsHost(tsconfigPath?: string): Host {
 
 /** Not walked into: dependencies, build output, tests. Hidden directories are skipped too. */
 const SKIP_DIR = new Set(["node_modules", "dist", "build", "out", "coverage", "test", "tests", "__tests__", "__mocks__"]);
-const SOURCE = /\.(ts|tsx|mts|cts)$/;
-const SKIP_FILE = /\.d\.[cm]?ts$|\.(test|spec)\.[cm]?tsx?$/;
+const SOURCE = /\.(ts|tsx|mts|cts|js|mjs|cjs|jsx)$/;
+const SKIP_FILE = /\.d\.[cm]?ts$|\.(test|spec)\.[cm]?[jt]sx?$|\.min\.[cm]?js$|\.config\.[cm]?[jt]s$/;
+/** A JavaScript file is read when it is source: not when a TypeScript file of the same name sits beside it, and not when it is too big to be hand-written. */
+const JS = /\.(js|mjs|cjs|jsx)$/;
+const MAX_JS_BYTES = 400_000;
 
 const isFile = (p: string) => { try { return statSync(p).isFile(); } catch { return false; } };
 
@@ -57,6 +60,11 @@ export function findEntries(paths: string[], cwd = process.cwd()): string[] {
       const p = join(dir, d.name);
       if (d.isDirectory()) { if (!SKIP_DIR.has(d.name) && !d.name.startsWith(".")) walk(p); continue; }
       if (!SOURCE.test(d.name) || SKIP_FILE.test(d.name)) continue;
+      if (JS.test(d.name)) {
+        const stem = d.name.replace(JS, "");
+        if (list.some((o) => o.name !== d.name && /\.[cm]?tsx?$/.test(o.name) && o.name.replace(/\.[cm]?tsx?$/, "") === stem)) continue;
+        try { if (statSync(p).size > MAX_JS_BYTES) continue; } catch { continue; }
+      }
       if (d.isFile() || (d.isSymbolicLink() && isFile(p))) out.push(slash(p));
     }
   };
@@ -95,7 +103,7 @@ export function filesImporting(files: string[], modules: string[], host: Host): 
   const resolveRelative = (spec: string, from: string): string | undefined => {
     const base = slash(join(dirname(from), spec));
     const bare = base.replace(/\.(js|mjs|cjs|jsx)$/, "");
-    return [base, `${bare}.ts`, `${bare}.tsx`, `${bare}.mts`, `${bare}.cts`, `${base}/index.ts`, `${base}/index.tsx`]
+    return [base, `${bare}.ts`, `${bare}.tsx`, `${bare}.mts`, `${bare}.cts`, `${base}/index.ts`, `${base}/index.tsx`, `${bare}.js`, `${base}.js`, `${base}/index.js`]
       .find((p) => SOURCE.test(p) && host.readFile(p) !== undefined);
   };
   const queue = [...files];
@@ -106,7 +114,8 @@ export function filesImporting(files: string[], modules: string[], host: Host): 
     deps.set(file, list);
     for (const m of (host.readFile(file) ?? "").matchAll(IMPORT)) {
       const spec = m[1]!;
-      if (modules.some((mod) => spec === mod || spec.startsWith(`${mod}/`))) { hits.add(file); continue; }
+      // The same test the analyser applies: a workflow module, or a Temporal package that is not on the client, worker or activity side.
+      if (modules.some((mod) => spec === mod || spec.startsWith(`${mod}/`)) || (/^@temporalio\//.test(spec) && !HOST_MODULES.test(spec) && !NEUTRAL_MODULES.test(spec))) { hits.add(file); continue; }
       const target = spec.startsWith(".") ? resolveRelative(spec, file) : host.resolveModule?.(spec, file);
       if (target) { list.push(target); queue.push(target); }
     }
@@ -115,7 +124,8 @@ export function filesImporting(files: string[], modules: string[], host: Host): 
     grew = false;
     for (const [file, list] of deps) if (!hits.has(file) && list.some((d) => hits.has(d))) { hits.add(file); grew = true; }
   }
-  return files.filter((f) => hits.has(f));
+  // A file named as a workflows file is kept even when all its work goes through a package the scan cannot read.
+  return files.filter((f) => hits.has(f) || /workflows?\.[cm]?[jt]s$/i.test(f.slice(f.lastIndexOf("/") + 1)));
 }
 
 export interface AnalyseFilesOptions {

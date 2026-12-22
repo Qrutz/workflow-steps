@@ -133,8 +133,8 @@ interface FileInfo {
 }
 
 /** The call a function body is walked for: its arguments, where they were written, and what they started. */
-interface CallSite { args: readonly ts.Expression[]; scope: Scope; pend?: Map<number, { list: Item[]; items: Item[] }>; /** The first parameter is an element of this list of closures. */ first?: Deferred[] }
-interface FnRef { fn: FnLike; scope: Scope; name: string; /** The class a method belongs to, for `this`. */ cls?: ts.ClassLikeDeclaration }
+interface CallSite { args: readonly ts.Expression[]; scope: Scope; pend?: Map<number, { list: Item[]; items: Item[] }>; inline?: Set<ts.Node>; /** The first parameter is an element of this list of closures. */ first?: Deferred[] }
+interface FnRef { fn: FnLike; scope: Scope; name: string; /** A callback handed to a helper: the helpers being inlined where it was written, not where it is called. */ outer?: Set<ts.Node>; /** The class a method belongs to, for `this`. */ cls?: ts.ClassLikeDeclaration }
 
 type Binding =
   | { k: "fn"; ref: FnRef }
@@ -240,9 +240,9 @@ function commonDir(paths: string[]): string {
 
 const TEMPORAL = "@temporalio/workflow";
 /** Temporal packages that run outside the workflow sandbox. A file that imports one of them and no workflow module is not workflow code. */
-const HOST_MODULES = /^@temporalio\/(client|worker|activity|testing|nexus)(\/|$)/;
+export const HOST_MODULES = /^@temporalio\/(client|worker|activity|testing|nexus)(\/|$)/;
 /** Temporal packages that say nothing about which side a file is on. */
-const NEUTRAL_MODULES = /^@temporalio\/(common|proto|envconfig|plugin|interceptors-opentelemetry)(\/|$)/;
+export const NEUTRAL_MODULES = /^@temporalio\/(common|proto|envconfig|plugin|interceptors-opentelemetry)(\/|$)/;
 /** Methods of built-in values: a call of one on a value passed in is not a hidden step. */
 const BUILTIN_METHODS = new Set(["then", "catch", "finally", "push", "pop", "shift", "unshift", "map", "filter", "forEach", "find", "findIndex", "includes", "get", "set", "has", "add", "delete", "clear", "join", "slice", "splice", "sort", "keys", "values", "entries", "toString", "test", "match", "replace", "split", "trim", "next", "at", "concat", "reduce", "some", "every", "flat", "flatMap", "indexOf", "startsWith", "endsWith", "toISOString", "getTime", "toFixed", "padStart", "call", "apply", "bind"]);
 /** Temporal calls that are never steps and are not looked into. */
@@ -294,12 +294,13 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     files.set(path, info);
     const isExport = (st: ts.Statement) => ts.canHaveModifiers(st) && (ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
     const isDefault = (st: ts.Statement) => ts.canHaveModifiers(st) && (ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+    let hard = false;
     for (const st of sf.statements) {
       if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier)) {
         if (st.importClause?.isTypeOnly) continue;
         const spec = st.moduleSpecifier.text;
         if (temporalModules.has(spec) || (/^@temporalio\//.test(spec) && !HOST_MODULES.test(spec) && !NEUTRAL_MODULES.test(spec))) info.temporal = true;
-        else if (HOST_MODULES.test(spec)) info.host = true;
+        else if (HOST_MODULES.test(spec)) { info.host = true; if (!/client/.test(spec)) hard = true; }
         const bind = (local: string, name: string) => {
           // `#x` is a package.json "imports" alias: always a file of this project.
           const relative = spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("#") || (opts.host.resolveModule?.(spec, path) !== undefined);
@@ -337,12 +338,40 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (ts.isExportAssignment(st) && !st.isExportEquals && ts.isIdentifier(st.expression)) info.exports.set("default", { local: st.expression.text });
     }
     collectDecls(sf.statements, info.scope);
-    if (info.temporal) info.host = false;
+    // Activity, worker and test code never runs in the workflow sandbox, whatever else it imports. A client import beside a workflow import is usually an enum.
+    if (hard) info.temporal = false; else if (info.temporal) info.host = false;
     return info;
   }
 
+  /** `#lib/x` through the "imports" map of the nearest package.json, as an absolute path. */
+  const pkgImports = new Map<string, Record<string, unknown> | null>();
+  function packageImport(spec: string, from: string): string | null {
+    for (let dir = dirOf(from); ; dir = dirOf(dir)) {
+      let map = pkgImports.get(dir);
+      if (map === undefined) {
+        const raw = opts.host.readFile(`${dir}/package.json`);
+        try { const j = raw ? JSON.parse(raw) as { imports?: Record<string, unknown> } : null; map = j && j.imports && typeof j.imports === "object" ? j.imports : null; } catch { map = null; }
+        pkgImports.set(dir, map);
+      }
+      if (map) {
+        const pick = (v: unknown): string | null => typeof v === "string" ? v : v && typeof v === "object" ? Object.values(v as Record<string, unknown>).map(pick).find((x) => x !== null) ?? null : null;
+        for (const [key, value] of Object.entries(map)) {
+          const target = pick(value);
+          if (!target) continue;
+          if (key === spec) return normPath(`${dir}/${target}`);
+          const star = key.indexOf("*");
+          if (star >= 0 && spec.startsWith(key.slice(0, star)) && spec.endsWith(key.slice(star + 1)) && spec.length >= key.length - 1) {
+            return normPath(`${dir}/${target.replace("*", spec.slice(star, spec.length - (key.length - star - 1)))}`);
+          }
+        }
+        return null;
+      }
+      if (dir === "" || dir === "/") return null;
+    }
+  }
   function resolveSpec(spec: string, from: string): FileInfo | null {
     const tryPaths: string[] = [];
+    if (spec.startsWith("#")) { const viaPkg = packageImport(spec, from); if (viaPkg) { spec = viaPkg; from = "/"; } }
     if (spec.startsWith(".") || spec.startsWith("/")) {
       const base = normPath(spec.startsWith("/") ? spec : `${dirOf(from)}/${spec}`);
       const bare = base.replace(/\.(js|mjs|cjs|jsx)$/, "");
@@ -370,12 +399,15 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       // A re-export from a package is that package's function, not an unreadable project file.
       return isProjectSpec(e.from) ? { k: "unresolved", spec: e.from, name: e.name } : { k: "ext", module: e.from, name: e.name };
     }
+    let pkg: string | undefined;
     for (const spec of file.stars) {
       const target = resolveSpec(spec, file.path);
       const b = target ? exportOf(target, name, depth + 1) : undefined;
       if (b) return b;
+      if (!target && !isProjectSpec(spec)) pkg = spec;
     }
-    return undefined;
+    // `export * from "a-package"`: a name found nowhere else comes from there.
+    return pkg ? { k: "ext", module: pkg, name } : undefined;
   }
 
   /** A binding, through relative imports, to where the thing is declared. */
@@ -686,7 +718,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (i === 0 && call?.first && ts.isIdentifier(p.name)) { scope.b.set(p.name.text, { k: "deferred", list: call.first }); bound = true; return; }
       const a = call?.args[i];
       if (!a || p.dotDotDotToken || ts.isSpreadElement(a)) return;
-      if (ts.isIdentifier(p.name)) { const b = argBinding(a, call!.scope, p.name.text); if (b) { scope.b.set(p.name.text, b); bound = true; } return; }
+      if (ts.isIdentifier(p.name)) { const b = argBinding(a, call!.scope, p.name.text, call!.inline); if (b) { scope.b.set(p.name.text, b); bound = true; } return; }
       if (!ts.isObjectBindingPattern(p.name)) return;
       const o = objectOf(a, call!.scope);
       for (const el of p.name.elements) {
@@ -694,16 +726,16 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const key = el.propertyName && (ts.isIdentifier(el.propertyName) || ts.isStringLiteralLike(el.propertyName)) ? el.propertyName.text : el.name.text;
         const m = o ? memberExpr(o.obj, key) : null;
         const b = m && ts.isMethodDeclaration(m) ? (m.body ? { k: "fn" as const, ref: { fn: m, scope: o!.scope, name: key } } : undefined)
-          : m ? argBinding(m, o!.scope, key) : o ? undefined : argBinding(memberOf(a, key), call!.scope, key);
+          : m ? argBinding(m, o!.scope, key, call!.inline) : o ? undefined : argBinding(memberOf(a, key), call!.scope, key);
         if (b) { scope.b.set(el.name.text, b); bound = true; }
       }
     });
     return bound;
   }
-  function argBinding(a: ts.Expression, s: Scope, name: string): Binding | undefined {
+  function argBinding(a: ts.Expression, s: Scope, name: string, outer?: Set<ts.Node>): Binding | undefined {
     if (ts.isAwaitExpression(skipParens(a))) return undefined;
     const u = unwrapExpr(a);
-    if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) return { k: "fn", ref: { fn: u, scope: s, name } };
+    if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) return { k: "fn", ref: { fn: u, scope: s, name, ...(outer ? { outer } : {}) } };
     if (ts.isStringLiteralLike(u) || ts.isNumericLiteral(u) || ts.isObjectLiteralExpression(u)) return { k: "const", expr: u, scope: s };
     // A name is the caller's own binding: the same list, the same function, the same proxy.
     if (ts.isIdentifier(u)) { const b = lookup(u.text, s); return b && !(b.k === "local" && !b.param && deferredOf(b).length === 0) ? b : undefined; }
@@ -1326,6 +1358,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   function memberFallback(call: ts.CallExpression, ctx: Ctx): Spec | null {
     const callee = call.expression;
     if (!ts.isPropertyAccessExpression(callee)) return null;
+    // A guess by name is only made in code that is tied to Temporal: `handle.result()` in client code is not a workflow's wait.
+    if (!ctx.wf.honest && !ctx.scope.file.temporal) return null;
     const m = callee.name.text;
     const owner = chainOf(callee.expression, ctx.scope);
     if (owner && (owner.root.t === "ext" && owner.segs.length === 1 && owner.root.module === null && /^[A-Z]/.test(owner.segs[0]!.name))) return null; // a global class: AbortSignal.x
@@ -1608,11 +1642,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (r.t === "local") {
       if (ts.isIdentifier(callee)) { why = `"${callee.text}" is a function passed in or chosen at run time`; if (r.param && !ctx.inHelper) ctx.wf.higherOrder = true; }
       else if (ts.isElementAccessExpression(callee)) why = `the function is taken from "${clip(text(callee.expression), 30)}" at run time`;
-      else if (mname && !BUILTIN_METHODS.has(mname) && r.param && chain.segs.length === 1 && ctx.inHelper) why = `"${clip(text(callee), 40)}" is a method of a value passed in`;
+      else if (mname && !BUILTIN_METHODS.has(mname) && r.param && chain.segs.length === 1 && ctx.inHelper && how === true) why = `"${clip(text(callee), 40)}" is a method of a value passed in`;
     } else if (r.t === "ext" && r.module !== null && !isTemporalModule(r.module) && how === true && !hasCb) why = `it is imported from "${r.module}", which the analyser does not read`;
     else if (r.t === "unresolved") why = `the import "${r.spec}" could not be resolved`;
     else if (r.t === "instance" || r.t === "class") why = mname && BUILTIN_METHODS.has(mname) ? null : `"${clip(text(callee), 40)}" is a class member that could not be followed`;
-    else if (r.t === "fn" && chain.segs.length > 0 && how === true) why = `it is called on what "${r.ref.name}" returns, which could not be followed`;
+    else if (r.t === "fn" && chain.segs.length > 0 && how === true && !(mname && BUILTIN_METHODS.has(mname))) why = `it is called on what "${r.ref.name}" returns, which could not be followed`;
     if (!why) return null;
     const name = mname ?? (ts.isIdentifier(callee) ? callee.text : "call");
     const adapters = r.t === "ext" ? " Name it or ignore it with an adapter rule (docs/adapters.md)." : "";
@@ -1822,7 +1856,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
 
     // A helper: inline its steps. Its parameters stand for this call's arguments, so a
     // callback or an activity handed in is followed where the helper calls it.
-    if (helper && !ctx.inline.has(helper.fn) && spec === null && ctx.depth < maxDepth) {
+    if (helper && !(helper.outer ?? ctx.inline).has(helper.fn) && spec === null && ctx.depth < maxDepth) {
       inlined.add(helper.fn);
       const out: Item[] = [];
       const pend = new Map<number, { list: Item[]; items: Item[] }>();
@@ -1832,7 +1866,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         if (got.length > 0 && !ts.isAwaitExpression(skipParens(a))) pend.set(i, { list: out, items: got });
       });
       const via = [...ctx.via, { file: fileOf(call), pos: call.getStart(), end: call.getEnd(), fnPos: helper.fn.getStart() }];
-      const inner = bodySeq(helper, { ...ctx, inline: new Set([...ctx.inline, helper.fn]), via, depth: ctx.depth + 1, inCatch: false }, true, { args: call.arguments, scope: ctx.scope, pend });
+      // A callback runs in the context it was written in: calling the wrapper again from inside it is not recursion.
+      const inner = bodySeq(helper, { ...ctx, inline: new Set([...(helper.outer ?? ctx.inline), helper.fn]), via, depth: helper.outer ? ctx.depth : ctx.depth + 1, inCatch: false }, true, { args: call.arguments, scope: ctx.scope, pend, inline: ctx.inline });
       // Several steps from one helper are one named group where it was called, so two
       // calls of it (reserve, restore) read as two things. The name is the helper's; a
       // comment at the call site replaces it (walkStmt). One step needs no frame.
@@ -2740,9 +2775,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   };
   for (const c of candidates) {
     const file = c.ref.scope.file;
-    const base = file.path.slice(file.path.lastIndexOf("/") + 1);
     deferred.clear(); pushed.clear();
-    const wf: WfState = { handlers: [], handlerNodes: new Set(), handlerWrites: new Map(), honest: file.temporal || (!file.host && (/workflow/i.test(c.name) || /workflow/i.test(base))) };
+    const wf: WfState = { handlers: [], handlerNodes: new Set(), handlerWrites: new Map(), honest: file.temporal || !!explicit?.includes(c.name) };
     const ctx: Ctx = { scope: file.scope, inline: new Set([c.ref.fn]), inHelper: false, via: [], depth: 0, wf };
     if (c.ref.fn.body) prepassHandlers(c.ref.fn.body, { ...ctx, scope: newScope(file.scope) });
     const seq = bodySeq(c.ref, ctx, false);
