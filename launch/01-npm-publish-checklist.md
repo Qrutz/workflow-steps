@@ -16,16 +16,15 @@ Placeholders below: `<owner>` is the GitHub user or organisation, `<email>` the 
 | `package.json` | 14 | `bugs.url` |
 | `server.json` | 3 | `name`: `io.github.OWNER/workflow-steps` |
 | `server.json` | 7 | `repository.url` |
-| `README.md` | 145, 192 | `uses: OWNER/workflow-steps@v0` |
+| `README.md` | 153, 198 | `uses: OWNER/workflow-steps@v0` |
 | `docs/ci.md` | 26, 75, 100 | `uses: OWNER/workflow-steps@v0` |
 | `docs/ci.md` | 8 | the sentence "Replace `OWNER/workflow-steps` with ...": rewrite or delete it by hand |
-| `docs/mcp.md` | 240, 241 | maintainer notes that explain the placeholder: delete or reword the "For maintainers" section by hand |
 | `examples/github/workflow-diff.yml` | 21 | `uses:` |
 | `examples/github/workflow-steps.yml` | 19 | `uses:` |
 | `examples/github/workflow-diagrams-check.yml` | 19 | `uses:` |
 | `test/diff.ts` | 401 | a test that **asserts** the examples say `OWNER/workflow-steps@v0`. Replace it too, or `npm test` fails |
 | `scripts/render-readme.ts` | 28, 31 | comments only. Optional |
-| `launch/*.md` | many | link placeholders in the posts. Replace when you post |
+| `launch/*.md` | many | link placeholders in the posts, and the registry steps in `06-mcp-registries.md` (moved there from `docs/mcp.md`). Replace when you post |
 
 The mechanical ones in one go (the `mcpName` and `name` keep the `io.github.` prefix, so the same replace works). GitHub logins are case-insensitive, but the registry name is compared as written, so use the same case in both files:
 
@@ -34,17 +33,16 @@ perl -pi -e 's/\bOWNER\b/<owner>/g' package.json server.json README.md \
   examples/github/workflow-diff.yml examples/github/workflow-steps.yml \
   examples/github/workflow-diagrams-check.yml test/diff.ts \
   docs/ci.md   # then fix docs/ci.md line 8 by hand
-# docs/mcp.md lines 240-241: edit by hand
 grep -rn OWNER --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=launch .   # expect only what you chose to keep
 ```
 
 ### 2. Fill what is open
 
-- `{{FIELD_NUMBERS}}` in `launch/` and the `FIELD-TEST-NUMBERS` comment at README line 55 (it links `docs/field-test.md`, which does not exist yet).
-- README line 197: the action "has not yet run on GitHub". Leave it until step B5 has passed, then remove it and the `RECHECK` comment.
-- README line 279: the `RECHECK` on the "not handled yet" list.
-- `package.json` `description` and `keywords`: the proposal in [07-agent-discoverability.md](07-agent-discoverability.md). They cannot change on npm without a new version.
-- `CHANGELOG.md` line 5: `Unreleased` becomes the date. The 0.1.0 entry lists only the analyse command. Add `diff`, the GitHub Action, the MCP server and `overlay` before you publish.
+- `{{FIELD_NUMBERS}}` in `launch/`, and the line `{{FIELD_LINE}}` in the README (one sentence with a link to `docs/field-test.md`, which must exist by then). `RELEASE_CHECK=1 npx tsx test/readme.ts` fails while the token is still there.
+- README, section 3: the sentence "The action has been tested locally and has not yet run on GitHub." Leave it until step B5 has passed, then remove it.
+- README, "Not handled yet": check the list against `docs/field-test.md` when the re-test is in.
+- `package.json` `description` and `keywords`: done, from the proposal in [07-agent-discoverability.md](07-agent-discoverability.md). They cannot change on npm without a new version.
+- `CHANGELOG.md` line 5: `Unreleased` becomes the date.
 
 ### 3. Name and version
 
@@ -67,7 +65,7 @@ sh scripts/smoke.sh pnpm   # optional, if pnpm is installed
 npm pack --dry-run
 ```
 
-What `npm pack --dry-run` showed on 2026-12-22: 77 files, 425.6 kB packed, 825.9 kB unpacked. Check that the list has:
+What `npm pack --dry-run` showed on 2026-12-22: 77 files, 428.1 kB packed, 834.0 kB unpacked. The two PNGs in `docs/assets` are 289 kB of it; leaving them out (`"!docs/assets/*.png"` in `files`) gives 75 files, 156.7 kB packed, but the README's `<img>` links would then point at nothing inside the tarball. npmjs.com would still show them from GitHub. Check that the list has:
 
 - top level: `AGENTS.md`, `CHANGELOG.md`, `LICENSE`, `NOTICE`, `README.md`, `action.yml`, `llms.txt`, `package.json`
 - `dist/`: `.js` and `.d.ts` only, `dist/cli.js` among them, no `.map`

@@ -12,7 +12,7 @@ Keywords. Keep the current 14 (`temporal`, `temporalio`, `workflow`, `diagram`, 
 "temporal-workflow", "workflow-diagram", "github-action", "mcp-server", "pull-request"
 ```
 
-Change both before the first publish. npm search ranks on name, description and keywords.
+Both are now in `package.json`. npm search ranks on name, description and keywords.
 
 ## GitHub
 
