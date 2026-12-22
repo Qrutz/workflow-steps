@@ -132,8 +132,10 @@ async function run(argv: string[], io: Io): Promise<number> {
   const diagrams: Record<string, string> = {};
   if ((format === "markdown" && !args.flags.has("no-diagram")) || format === "mermaid") {
     for (const w of d.workflows) {
-      const a = before.ir.workflows.find((x) => x.name === w.name);
-      const b = after.ir.workflows.find((x) => x.name === w.name);
+      // By file as well as name: two workflows with one name are told apart by where they are.
+      const bare = (name: string) => name.replace(/~\d+$/, "");
+      const a = before.ir.workflows.find((x) => x.loc.file === w.file.before && bare(x.name) === bare(w.name));
+      const b = after.ir.workflows.find((x) => x.loc.file === w.file.after && x.name === w.name);
       if (w.status === "changed" && a && b) diagrams[w.name] = toDiffMermaid(a, b, mopts);
       else if (w.status === "added" && b) diagrams[w.name] = toMermaid(b, mopts);
     }

@@ -1,0 +1,23 @@
+# Comments on each pull request with what changed in the Temporal workflows it touches.
+# Copy to .github/workflows/workflow-diff.yml and set "paths".
+name: Workflow diff
+
+on:
+  pull_request:
+    paths:
+      - "src/workflows/**"
+
+permissions:
+  contents: read
+  pull-requests: write # to post and update the one comment
+
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    steps:
+      # The default checkout is the pull request merged into its base, which is what to
+      # compare. The action fetches the base commit itself.
+      - uses: actions/checkout@v4
+      - uses: OWNER/workflow-steps@v0
+        with:
+          paths: src/workflows

@@ -166,7 +166,7 @@ export function toDiffMermaid(before: Workflow, after: Workflow, options: DiffMe
   const keys = options.legend !== false ? ORDER.filter((s) => used.has(s)) : [];
   if (keys.length > 0) {
     out.push('  subgraph legend["Legend"]');
-    for (const s of keys) out.push(`    key_${s}["${SIGN[s]} ${s}"]:::${s}`);
+    for (const s of keys) out.push(`    key_${s}["${mermaidText(`${SIGN[s]} ${s}`)}"]:::${s}`);
     out.push("  end");
   }
   // Invisible links stack the legend and the handlers into narrow columns. Left alone they

@@ -18,6 +18,8 @@ export { overlay } from "./overlay.js";
 export type { History, HistoryEvent, NodeRun, NodeStatus, OverlayOptions, OverlayResult, UnmatchedEvent } from "./overlay.js";
 export { diffIR, formatDiff, replayNote, DIFF_MARKER, GITHUB_COMMENT_LIMIT } from "./diff.js";
 export type { Change, ChangeType, ContainerRef, FieldChange, FormatDiffOptions, IRDiff, ItemRef, Place, WorkflowDiff } from "./diff.js";
+export { toDiffMermaid } from "./diff-mermaid.js";
+export type { DiffMermaidOptions } from "./diff-mermaid.js";
 export { check } from "./check.js";
 export type { CheckFinding, CheckOptions, CheckResult } from "./check.js";
 export { withStepSummary } from "./summary.js";

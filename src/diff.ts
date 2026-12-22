@@ -109,6 +109,8 @@ export interface T {
   twin?: T;
   /** Paired, but not where the alignment expected it. */
   moved?: boolean;
+  /** Moved only in that a `try` or a scope was put around it or taken away: it still runs at the same point. */
+  inPlace?: boolean;
   /** Not paired, and the only thing that changed at this position: what replaced it, or what it replaced. */
   swap?: T;
 }
@@ -252,7 +254,12 @@ function align(a: List, b: List, gaps: Gap[]): void {
  * `original` arm of a new version gate), or unwrapped. Seen as: the steps removed in this
  * gap line up, in order, with the steps directly inside a container added in this gap.
  * Only steps that are surely the same are paired here: the same name, or reading the same.
+ *
+ * A helper function's group is how the code is organised, not a step: steps that only
+ * entered or left one are paired as if nothing happened to them. A `try` or a plain
+ * cancellation scope around steps is reported, but the steps still run in the same order.
  */
+const sameOrder = (box: T) => box.kind === "try" || (box.kind === "scope" && box.r?.subtype !== "with-timeout");
 function wrapped(gap: Gap, gaps: Gap[]): void {
   const run = (outer: T[], other: T[]) => {
     for (const box of outer) {
@@ -263,7 +270,10 @@ function wrapped(gap: Gap, gaps: Gap[]): void {
         const free = other.filter((t) => !t.twin);
         const inner = l.items.filter((t) => !t.twin);
         const pairs = outer === gap.b ? lcs(free, inner, SURE) : lcs(inner, free, SURE);
-        for (const [x, y] of pairs) link(x, y, true, gaps);
+        for (const [x, y] of pairs) {
+          link(x, y, box.kind !== "group", gaps);
+          if (sameOrder(box)) { x.inPlace = true; y.inPlace = true; }
+        }
       }
     }
   };
@@ -409,7 +419,9 @@ function place(t: T): Place {
 function where(p: Place, withContainer = true): string {
   const inner = withContainer ? p.inside[p.inside.length - 1] : undefined;
   const pos = !p.after ? (p.inside.length > 0 ? "first" : "at the start") : p.after.kind === "start" ? "at the start" : `after ${q(p.after.label)}`;
-  return inner ? (p.after ? `${pos}, inside ${inner.text}` : `first inside ${inner.text}`) : pos;
+  // "first" alone says nothing, so a first item always names its container.
+  const first = p.inside[p.inside.length - 1];
+  return !p.after && first ? `first inside ${first.text}` : inner ? `${pos}, inside ${inner.text}` : pos;
 }
 
 function listed(items: ItemRef[], max = 6): string {
@@ -530,7 +542,7 @@ function changesOf(c: Comparison): Draft[] {
       if (t.moved) {
         // Neighbours that moved together, from one place to one place, are one sentence.
         const group = [t];
-        while (entries[i + 1]?.side === "after" && entries[i + 1]!.t.moved && entries[i + 1]!.t.twin!.up === x.up) group.push(entries[++i]!.t);
+        while (entries[i + 1]?.side === "after" && entries[i + 1]!.t.moved && entries[i + 1]!.t.twin!.up === x.up && entries[i + 1]!.t.inPlace === t.inPlace) group.push(entries[++i]!.t);
         const from = place(x);
         const to = place(t);
         const here = x.up.twin === t.up;
@@ -539,7 +551,7 @@ function changesOf(c: Comparison): Draft[] {
         // Old runs are untouched in two cases: the steps went into the `original` arm of a gate
         // that is new, or they moved around inside one `patched` arm.
         const gated = (g?.arm === "original" && g.new) || (g?.arm === "patched" && gx?.arm === "patched" && gx.id === g.id);
-        const sends = group.some((m) => [m, ...walk(m.lists)].some((d) => d.n && sendsCommand(d.n)));
+        const sends = !group.every((m) => m.inPlace) && group.some((m) => [m, ...walk(m.lists)].some((d) => d.n && sendsCommand(d.n)));
         const subject = group.length === 1 ? named(t) : `${count(group.length, "step")} (${listed(group.map(ref))})`;
         out.push({
           rank: 0, type: "moved", item: ref(t), was: ref(x), ...(group.length > 1 ? { also: group.slice(1).map(ref) } : {}), where: to, from,
@@ -596,14 +608,20 @@ export function diffIR(before: StepsIR, after: StepsIR): IRDiff {
   const hashes = new Map<Workflow, string>();
   const hash = (w: Workflow) => { let h = hashes.get(w); if (h === undefined) { h = buildTree(w).hash; hashes.set(w, h); } return h; };
   const steps = (w: Workflow) => w.nodes.filter((n) => n.kind !== "start" && n.kind !== "end" && n.kind !== "decision").length;
-  const old = new Map(before.workflows.map((w) => [w.name, w]));
-  const now = new Map(after.workflows.map((w) => [w.name, w]));
-  const gone = before.workflows.filter((w) => !now.has(w.name));
-  const fresh = after.workflows.filter((w) => !old.has(w.name));
+  // Workflows pair by name. Two with one name are listed as "name" and "name~2" in file order,
+  // which shifts when a file is added, so those pair by name and file instead.
+  const bare = (w: Workflow) => w.name.replace(/~\d+$/, "");
+  const twice = new Set<string>();
+  for (const side of [before, after]) { const seen = new Set<string>(); for (const w of side.workflows) { if (seen.has(bare(w))) twice.add(bare(w)); seen.add(bare(w)); } }
+  const key = (w: Workflow) => (twice.has(bare(w)) ? `${bare(w)}\n${w.loc.file}` : w.name);
+  const old = new Map(before.workflows.map((w) => [key(w), w]));
+  const now = new Map(after.workflows.map((w) => [key(w), w]));
+  const gone = before.workflows.filter((w) => !now.has(key(w)));
+  const fresh = after.workflows.filter((w) => !old.has(key(w)));
   const none = { affected: 0, gated: 0, patches: [] };
 
   for (const b of after.workflows) {
-    const a = old.get(b.name);
+    const a = old.get(key(b));
     if (!a) continue;
     const drafts = hash(a) === hash(b) ? [] : changesOf(compare(a, b));
     if (drafts.length === 0) { summary.unchanged++; continue; }
@@ -619,7 +637,7 @@ export function diffIR(before: StepsIR, after: StepsIR): IRDiff {
   // A workflow that only changed its name: the same steps, and no second candidate on either side.
   const renamed = new Map<Workflow, Workflow>();
   for (const b of fresh) {
-    const from = gone.filter((a) => hash(a) === hash(b));
+    const from = gone.filter((a) => hash(a) === hash(b) && bare(a) !== bare(b));
     if (from.length === 1 && fresh.filter((o) => hash(o) === hash(b)).length === 1) renamed.set(b, from[0]!);
   }
   for (const b of fresh) {

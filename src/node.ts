@@ -104,3 +104,6 @@ export async function loadConfig(file: string, cwd = process.cwd()): Promise<Ste
   if (!config || typeof config !== "object") throw new Error(`${file} has no default export that is a config object`);
   return config as StepsConfig;
 }
+
+export { analyseRef, GitError } from "./git.js";
+export type { AnalyseRefOptions } from "./git.js";
