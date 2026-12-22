@@ -557,6 +557,14 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   // ── Callee chains: what a call is, through imports, aliases and proxies ──
   function isTemporalModule(m: string | null): boolean { return m === null || temporalModules.has(m); }
 
+  /** The one function literal handed to a plain call of a package function (`traced(fn, opts)`, `memo(fn)`), if that is what `e` is. */
+  function wrappedFn(e: ts.Expression, scope: Scope, depth: number): ts.ArrowFunction | ts.FunctionExpression | null {
+    if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression)) return null;
+    const fns = e.arguments.map((x) => unwrapExpr(x)).filter((x): x is ts.ArrowFunction | ts.FunctionExpression => ts.isArrowFunction(x) || ts.isFunctionExpression(x));
+    if (fns.length !== 1 || fns[0] !== unwrapExpr(e.arguments[0]!)) return null;
+    const c = chainOf(e.expression, scope, depth + 1);
+    return c && c.root.t === "ext" && c.root.module !== null && !isTemporalModule(c.root.module) && !/^@temporalio\//.test(c.root.module) && c.segs.length <= 1 ? fns[0]! : null;
+  }
   function chainOf(e: ts.Expression, scope: Scope, depth = 0): Chain | null {
     if (depth > 12) return null;
     e = unwrapExpr(e);
@@ -571,7 +579,12 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         case "local": return { root: { t: "local", param: !!b.param }, segs: [] };
         case "deferred": return { root: { t: "deferred", list: b.list }, segs: [] };
         case "class": return { root: { t: "class", decl: b.decl, scope: b.scope }, segs: [] };
-        case "const": return classifyValue(chainOf(b.expr, b.scope, depth + 1), b.scope) ?? { root: { t: "local" }, segs: [] };
+        case "const": {
+          // `const classify = traced(async (x) => ..)`: a package function wrapped around a function written here. Calling the name runs that function.
+          const w = wrappedFn(b.expr, b.scope, depth);
+          if (w) return { root: { t: "fn", ref: { fn: w, scope: b.scope, name: e.text } }, segs: [] };
+          return classifyValue(chainOf(b.expr, b.scope, depth + 1), b.scope) ?? { root: { t: "local" }, segs: [] };
+        }
       }
     }
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return { root: { t: "fn", ref: { fn: e, scope, name: "" } }, segs: [] };

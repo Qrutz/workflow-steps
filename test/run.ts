@@ -852,6 +852,9 @@ section("field: what real code does");
     const id = (n: string) => w.nodes.find((x) => x.name === n)?.id;
     check("samples-6 closures run from a list are drawn with no order between them, in a frame that says so", w.regions.some((r) => r.subtype === "registered") && !!id("refund") && !!id("notify") && !w.edges.some((e) => (e.from === id("refund") && e.to === id("notify")) || (e.from === id("notify") && e.to === id("refund"))), toMermaid(w));
     check("samples-6 a comment on a call does not name a decision inside the helper", !w.nodes.some((n) => n.kind === "decision" && n.labelSource === "comment"), w.nodes.filter((n) => n.kind === "decision").map((n) => n.label)); }
+  { const src = (body: string) => `import { memo } from "some-lib";\nimport { proxyActivities } from "@temporalio/workflow";\nconst { lookUp } = proxyActivities<any>({ startToCloseTimeout: "1m" });\nconst tidy = memo((t: string) => t.trim());\nconst fetchIt = memo(async (t: string) => lookUp(t), { name: "fetch" });\nexport async function main(p: string) { ${body} }`;
+    const w = analyseSource(src(`const a = await tidy(p); await fetchIt(a);`)).workflows[0]!;
+    check("samples-11 a package wrapper around a function written here is followed into that function", w.nodes.filter((n) => n.kind === "unknown").length === 0 && w.nodes.some((n) => n.name === "lookUp"), w.nodes.map((n) => n.label)); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);
