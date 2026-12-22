@@ -18,7 +18,7 @@ HN rules (news.ycombinator.com/showhn.html, read 2026-12-22): something people c
 >
 > Why static analysis: it shows every branch, including the ones no test run takes, and needs no worker, no mocks and no change to the code. The price is that it cannot follow everything. What it cannot follow it should draw as an `unknown` step with a reason.
 >
-> "Should" is the lesson. I ran the first version on samples-typescript and 18 open-source apps. No crashes, but about half the diagrams I checked by hand were wrong, and almost never marked unknown. Real code hides steps in retry wrappers, injected activities, promises held in variables, `finally`, early returns inside helpers. Each of those cases became a test and was fixed. A second round: {{FIELD_NUMBERS}}.
+> "Should" is the lesson. I ran the first version on samples-typescript and 18 open-source apps. No crashes, but about half the diagrams I checked by hand were wrong, and almost never marked unknown. Real code hides steps in retry wrappers, injected activities, promises held in variables, `finally`, early returns inside helpers. Each of those cases became a test and was fixed. A second round: no crashes on 19 repositories. Of 155 diagrams checked by hand, 75 were right before the fixes and 102 after, graded by a pass that did not write the fixes. About a third are still wrong somewhere, mostly error paths and hand-built concurrency. The numbers are in docs/field-test.md.
 >
 > Limits: TypeScript only. No arguments, retry policies or activity internals. AI SDK plugins and custom wrappers need a small config. It says nothing about real runs.
 >

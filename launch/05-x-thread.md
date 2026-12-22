@@ -18,7 +18,7 @@ Picture for post 1: `docs/assets/money-transfer.png`. It is tall (983 x 3111), s
 
 **4/5**
 
-> What it does not do: say which branch a real run took, see arguments or retry policies, or read SDKs other than TypeScript. What it cannot follow it draws as an unknown step. Tested on 19 public repos: {{FIELD_NUMBERS}}
+> What it does not do: say which branch a real run took, see arguments or retry policies, or read other SDKs. Tested on 19 public repos: no crashes, about two in three hand-checked diagrams fully right, the rest wrong somewhere. The numbers are in the repo.
 
 **5/5**
 

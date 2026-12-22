@@ -53,7 +53,7 @@ becomes the picture on the right. The tool printed [this Mermaid](docs/assets/mo
 
 What it cannot follow it draws as an `unknown` step with a reason. It does not guess. The limits are listed under [what it does not handle](#what-it-does-not-handle).
 
-{{FIELD_LINE}}
+Tested on Temporal's samples and 18 open-source apps. It never crashed and it finds the workflows. About two in three hand-checked diagrams were fully right; the rest were wrong somewhere, mostly in error paths and hand-built concurrency. The numbers: [docs/field-test.md](docs/field-test.md).
 
 <br clear="right">
 

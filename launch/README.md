@@ -1,6 +1,6 @@
 The launch kit for workflow-steps: what to do, in which order. For the owner, not for posting.
 
-1. Day 0, before anything public: fill `{{FIELD_NUMBERS}}` everywhere in this folder and in the README, and resolve the two `RECHECK` comments in the README.
+1. Day 0, before anything public: replace every `OWNER` placeholder, read the posts once against [docs/field-test.md](../docs/field-test.md), and run `RELEASE_CHECK=1 npx tsx test/readme.ts`. The field numbers are already filled in.
 2. Day 0: create the GitHub repo, push, run the Action once for real on a test pull request, tag, release ([01-npm-publish-checklist.md](01-npm-publish-checklist.md), [02-github-repo.md](02-github-repo.md)).
 3. Day 0, after the push: `npm publish`, verify, then the official MCP registry ([06-mcp-registries.md](06-mcp-registries.md)).
 4. Day 1: Temporal forum, Show & Tell, then the Temporal Slack ([03-temporal-community.md](03-temporal-community.md)). Answer every reply that day.

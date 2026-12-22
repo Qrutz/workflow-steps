@@ -38,7 +38,7 @@ grep -rn OWNER --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=launc
 
 ### 2. Fill what is open
 
-- `{{FIELD_NUMBERS}}` in `launch/`, and the line `{{FIELD_LINE}}` in the README (one sentence with a link to `docs/field-test.md`, which must exist by then). `RELEASE_CHECK=1 npx tsx test/readme.ts` fails while the token is still there.
+- The field-test numbers are filled in, in `launch/` and in the README. `RELEASE_CHECK=1 npx tsx test/readme.ts` passes when no placeholder token is left.
 - README, section 3: the sentence "The action has been tested locally and has not yet run on GitHub." Leave it until step B5 has passed, then remove it.
 - README, "Not handled yet": check the list against `docs/field-test.md` when the re-test is in.
 - `package.json` `description` and `keywords`: done, from the proposal in [07-agent-discoverability.md](07-agent-discoverability.md). They cannot change on npm without a new version.
