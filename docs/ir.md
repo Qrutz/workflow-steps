@@ -222,4 +222,8 @@ A comment names a step when all of this holds:
 - `// @step Some name` is always taken as written.
 - Otherwise a leading list marker (`2)`, `1.`, `-`, `*`, `step 3:`) and a closing aside in brackets are dropped first. Then the text must be at most 60 characters. It must start with a capital letter, or be at most 6 words. It must not contain code characters (brackets, `=`, `;`, a dotted name, a URL), must not be two sentences, must not end in `,` or `:`, must not be a tool directive or a TODO, and must not open like a remark about the code ("this", "we", "if", "when", "note", "make sure" and similar).
 
+On a loop, a parallel region or a race, the comment is added after the structural word: "For each: Handle the lot", "Repeat: ...", "In parallel: ...", "First to finish: ...". A helper whose body is one loop or one parallel region gives the frame its name: "Load all: for each x".
+
+A `sleep` or `setTimeout` whose length is capped with `Math.min` is labelled "Wait, time computed". The cap is in `detail` ("at most 12 hours") and `durationMs` is not set.
+
 A comment that fails the rule is ignored without a message. The label is then derived from the call. `labelSource` says which one was used.

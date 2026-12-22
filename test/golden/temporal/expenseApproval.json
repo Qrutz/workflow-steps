@@ -442,7 +442,7 @@
         {
           "id": "expenseApproval/decision#1:case1/race#1",
           "kind": "race",
-          "label": "The approver wants the receipt before paying",
+          "label": "First to finish: The approver wants the receipt before paying",
           "detail": "2 branches",
           "parent": "expenseApproval/decision#1:case1",
           "children": [

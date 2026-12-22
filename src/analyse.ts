@@ -1295,8 +1295,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const d = durationOf(a[0], scope);
         const ms = msOf(a[0], scope);
         // A length worked out at run time is said to be so, never shown as a number.
-        return step("timer", "timer", summary ?? (d ? `Wait ${d.replace(/^up to /, "")}` : "Wait, time computed"), d ? "durable timer" : `durable timer · ${a[0] ? clip(text(a[0]), 40) : "no duration"}`, {
-          callee: "sleep", ...(ms !== null ? { durationMs: ms } : {}), ...(summary ? { summary, labelSource: "summary" as const, explicit: true } : {}),
+        // `sleep(Math.min(x, cap))` is computed too: the cap is the most it can be, said on line two.
+        const capped = !!d && d.startsWith("up to ");
+        return step("timer", "timer", summary ?? (d && !capped ? `Wait ${d}` : "Wait, time computed"), capped ? `durable timer · at most ${d!.slice(6)}` : d ? "durable timer" : `durable timer · ${a[0] ? clip(text(a[0]), 40) : "no duration"}`, {
+          callee: "sleep", ...(ms !== null && !capped ? { durationMs: ms } : {}), ...(summary ? { summary, labelSource: "summary" as const, explicit: true } : {}),
         });
       }
       case "condition": {
@@ -1344,7 +1346,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         if (info.module !== null || !ctx.wf.honest) return null;
         const d = durationOf(a[1], scope);
         const ms = msOf(a[1], scope);
-        return { t: "step", skipArgs: true, draft: { kind: "timer", key: "timer", label: d ? `Wait ${d.replace(/^up to /, "")}` : "Wait, time computed", labelSource: "derived", detail: "durable timer · setTimeout", callee: "setTimeout", ...(ms !== null && d ? { durationMs: ms } : {}) } };
+        return { t: "step", skipArgs: true, draft: { kind: "timer", key: "timer", label: d && !d.startsWith("up to ") ? `Wait ${d}` : "Wait, time computed", labelSource: "derived", detail: d?.startsWith("up to ") ? `durable timer · setTimeout · at most ${d.slice(6)}` : "durable timer · setTimeout", callee: "setTimeout", ...(ms !== null && d && !d.startsWith("up to ") ? { durationMs: ms } : {}) } };
       }
       case "continueAsNew":
       case "makeContinueAsNewFunc.()":
@@ -2045,7 +2047,12 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       // calls of it (reserve, restore) read as two things. The name is the helper's; a
       // comment at the call site replaces it (walkStmt). One step needs no frame.
       if (flat(inner.items).length > 1 && helper.name) out.push({ t: "group", c: { kind: "group", label: cap(words(helper.name)), detail: "", loc: locOf(anchor) }, body: { items: inner.items, ends: false } });
-      else out.push(...inner.items);
+      else {
+        // A helper that is one loop or one parallel region: the frame carries the helper's name, so two calls of different helpers do not look the same.
+        const only = inner.items.length === 1 ? inner.items[0]! : null;
+        if (only && (only.t === "group" || only.t === "fork") && helper.name && !only.c.fixedLabel && (only.c.kind === "loop" || only.c.kind === "parallel" || only.c.kind === "race") && !only.c.label.includes(": ")) only.c.label = `${cap(words(helper.name))}: ${only.c.label.charAt(0).toLowerCase()}${only.c.label.slice(1)}`;
+        out.push(...inner.items);
+      }
       return out;
     }
 
@@ -2294,7 +2301,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
           }
           // A comment names a decision only when it sits on the `if` or `switch` itself, not on a call whose helper happens to start with one.
           else if (x.t === "branch" && x.node.kind === "decision" && (ts.isIfStatement(st) || ts.isSwitchStatement(st))) { x.node.label = l; x.node.labelSource = "comment"; }
-          else if ((x.t === "group" || x.t === "fork") && !x.c.fixedLabel) x.c.label = l;
+          // A comment names a loop or a parallel region but must not hide that it repeats or runs side by side.
+          else if ((x.t === "group" || x.t === "fork") && !x.c.fixedLabel) {
+            const word = x.c.kind === "loop" ? (x.c.subtype === "for-each" ? "For each" : "Repeat") : x.c.kind === "parallel" ? "In parallel" : x.c.kind === "race" ? "First to finish" : null;
+            x.c.label = word && !l.toLowerCase().startsWith(word.toLowerCase()) ? `${word}: ${l}` : l;
+          }
         }
       }
       items.push(...xs);
@@ -2412,7 +2423,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const pre = ts.isForOfStatement(st) && st.awaitModifier ? consumed(st.expression, st, ctx) : ts.isForOfStatement(st) || ts.isForInStatement(st) ? walkExpr(st.expression, st, ctx) : ts.isWhileStatement(st) || ts.isDoStatement(st) ? walkExpr(st.expression, st, ctx) : [];
       const body = walkBlock(bodyStmts, { ...ctx, scope: inner, inSwitch: false });
       const endless = ts.isForStatement(st) ? !st.condition : !ts.isForOfStatement(st) && !ts.isForInStatement(st) && st.expression.kind === ts.SyntaxKind.TrueKeyword;
-      if (!endless) trimSkips(body.items, true);
+      // A trailing `if (..) break` is kept: it is a way out of the loop before its rounds are done.
+      if (!endless) trimSkips(body.items);
       if (body.items.length === 0) { push(pre); return { ends: false }; }
       let label = "Repeat";
       let detail = "";
@@ -3014,6 +3026,9 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const startId = `${name}/start`;
     nodes.push({ id: startId, kind: "start", label: "Start", labelSource: "derived", detail: name, loc: locOf(fn) });
     body.push(startId);
+    // A final `return` at the end of the function is the natural end too: it gets the same End as falling off.
+    const lastMain = seq.items[seq.items.length - 1];
+    if (seq.ends && seq.endsBy === "return" && !seq.soft && !(lastMain && lastMain.t === "node" && (lastMain.terminal || lastMain.node.kind === "end"))) seq = { ...seq, ends: false };
     const main = laySeq(seq);
     connect([{ node: startId }], main.entries);
     // The normal path ends by falling off the end of the function: an End there, so every path visibly ends.
@@ -3210,8 +3225,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (!(ts.getModifiers(f.ref.fn as ts.FunctionDeclaration) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) continue;
       quiet.set(f.file, [...(quiet.get(f.file) ?? []), f.name]);
     }
+    // The pointer to adapters is given once per run, on the first of these.
+    let hinted = false;
     for (const [file, names] of quiet) {
-      diagnostics.push({ severity: "info", file: file.rel, message: `${file.rel}: ${names.length === 1 ? `${names[0]} is` : `${names.length} exported async functions (${clip(names.join(", "), 120)}) are`} not listed: no activity, child workflow, timer, wait or message was found in ${names.length === 1 ? "it" : "them"}. If the work runs through a wrapper or an SDK plugin, describe it with an adapter rule (docs/adapters.md).` });
+      diagnostics.push({ severity: "info", file: file.rel, message: `${file.rel}: ${names.length === 1 ? `${names[0]} is` : `${names.length} exported async functions (${clip(names.join(", "), 120)}) are`} not listed: no activity, child workflow, timer, wait or message was found in ${names.length === 1 ? "it" : "them"}.${hinted ? "" : " If the work runs through a wrapper or an SDK plugin, describe it with an adapter rule (docs/adapters.md)."}` });
+      hinted = true;
     }
     if (listed.length === 0 && entryFiles.length > 0 && entryFiles.every((f) => !f.temporal) && candidates.length === 0) {
       diagnostics.push({ severity: "info", message: `no entry file imports ${TEMPORAL} or exports a function: nothing to read as a workflow. Pass the file the Worker's workflowsPath points at, or the directory that holds it.` });

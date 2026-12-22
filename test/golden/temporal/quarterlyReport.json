@@ -22,6 +22,7 @@
         "quarterlyReport/activity:publishReport#1",
         "quarterlyReport/decision#1",
         "quarterlyReport/try#1",
+        "quarterlyReport/end#1",
         "quarterlyReport/compensation#1"
       ],
       "nodes": [
@@ -238,6 +239,19 @@
           ]
         },
         {
+          "id": "quarterlyReport/end#1",
+          "kind": "end",
+          "subtype": "return",
+          "label": "End",
+          "labelSource": "derived",
+          "detail": "",
+          "loc": {
+            "file": "fan-out.ts",
+            "line": 39,
+            "endLine": 39
+          }
+        },
+        {
           "id": "quarterlyReport/signal:cancel#1",
           "kind": "signal",
           "subtype": "cancel",
@@ -451,6 +465,18 @@
           "id": "quarterlyReport/signal:regionDone#1->quarterlyReport/try#1/scope#1/wait#1",
           "from": "quarterlyReport/signal:regionDone#1",
           "to": "quarterlyReport/try#1/scope#1/wait#1",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/try#1/scope#1/wait#1->quarterlyReport/end#1",
+          "from": "quarterlyReport/try#1/scope#1/wait#1",
+          "to": "quarterlyReport/end#1",
+          "kind": "flow"
+        },
+        {
+          "id": "quarterlyReport/signal:cancel#1->quarterlyReport/end#1",
+          "from": "quarterlyReport/signal:cancel#1",
+          "to": "quarterlyReport/end#1",
           "kind": "flow"
         }
       ],

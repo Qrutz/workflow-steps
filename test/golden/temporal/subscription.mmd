@@ -25,13 +25,14 @@ flowchart TD
     n19["Send cancellation email"]
     n20["Revoke access"]
   end
+  n21(["End"])
   subgraph msgs["Messages"]
     h1(["signal cancel"])
     h2(["signal paymentMethodUpdated"])
     h3(["query plan"])
     h4(["query periodsBilled"])
     subgraph r4["update changePlan"]
-      n21["The change is durable before the update returns"]
+      n22["The change is durable before the update returns"]
     end
   end
   n1 --> n2
@@ -57,3 +58,4 @@ flowchart TD
   n18 -.->|"next round"| n6
   n18 --> n19
   n19 --> n20
+  n20 --> n21

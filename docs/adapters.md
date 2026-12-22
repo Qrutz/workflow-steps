@@ -8,7 +8,7 @@ workflow-steps src/workflows --config steps.config.json
 
 ```ts
 import type { StepsConfig } from "workflow-steps";
-const config: StepsConfig = { temporalModules: [...], rules: [...], passthrough: [...], maxDepth: 8 };
+const config: StepsConfig = { temporalModules: [...], rules: [...], passthrough: [...], maxDepth: 16 };
 export default config;
 ```
 
@@ -17,7 +17,7 @@ export default config;
 | `temporalModules` | Modules that re-export Temporal's workflow API. `sleep` imported from one of these is Temporal's `sleep`. `@temporalio/workflow` is always included. |
 | `rules` | Checked in order, before the built-in Temporal rules. The first match wins. |
 | `passthrough` | One-argument value wrappers whose name says nothing. With `"text"` listed, `text(order.id)` reads as "id". |
-| `maxDepth` | How deep helper calls are followed. Default 8. |
+| `maxDepth` | How deep helper calls are followed. Default 16. |
 
 ## Matching
 

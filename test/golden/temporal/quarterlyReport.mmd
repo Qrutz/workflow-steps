@@ -17,8 +17,9 @@ flowchart TD
       n10{{"Wait for child"}}
     end
   end
+  n11(["End"])
   subgraph r5["If the run is cancelled"]
-    n11>"Cancel workflow"]
+    n12>"Cancel workflow"]
   end
   n1 --> n2
   n2 --> n3
@@ -31,4 +32,6 @@ flowchart TD
   n8 -->|"yes"| n9
   n8 -->|"no"| n10
   n9 --> n10
+  n10 --> n11
+  n12 --> n11
   r3 -.->|"if cancelled"| r5
