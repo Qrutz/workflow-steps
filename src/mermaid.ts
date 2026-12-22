@@ -65,7 +65,9 @@ function drawWorkflow(wf: Workflow, prefix: string, pad: string, out: string[], 
   const shape = (node: StepNode): string => {
     const t = `"${text(node)}"`;
     switch (node.kind) {
-      case "start": case "end": case "continue-as-new": return `([${t}])`;
+      // Leaving a loop or skipping a round is not the end of the run: a flag, not the Start/End pill.
+      case "end": return node.subtype === "break" || node.subtype === "continue" ? `>${t}]` : `([${t}])`;
+      case "start": case "continue-as-new": return `([${t}])`;
       case "decision": return `{${t}}`;
       case "marker": return node.arms ? `{${t}}` : `[/${t}/]`;
       case "child": return `[[${t}]]`;
