@@ -1,0 +1,23 @@
+# Fails when the diagrams committed in docs/workflows no longer match the code.
+# Copy to .github/workflows/workflow-diagrams-check.yml and set "paths" and "out".
+# To fix a failure, run locally:  npx workflow-steps src/workflows --out docs/workflows
+name: Workflow diagrams
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: OWNER/workflow-steps@v0
+        with:
+          mode: check
+          paths: src/workflows
+          out: docs/workflows

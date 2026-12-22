@@ -1,0 +1,37 @@
+# The same pull request comment without the action: the CLI from npm and the gh CLI.
+# Use this when you want to see every command, or to change one.
+name: Workflow diff
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    # A pull request from a fork gets a read-only token and cannot comment.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # so the base commit is there
+      - name: Diff and comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          status=0
+          npx --yes workflow-steps@0.1.0 diff --base "$BASE" src/workflows --format markdown --exit-code > diff.md || status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          cat diff.md >> "$GITHUB_STEP_SUMMARY"
+          mine='.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- workflow-steps-diff -->"))) | .id'
+          id="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq "$mine" | head -n 1)"
+          if [ -n "$id" ]; then
+            jq -Rs '{body: .}' diff.md | gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" --input - > /dev/null
+          elif [ "$status" -eq 1 ]; then
+            jq -Rs '{body: .}' diff.md | gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --input - > /dev/null
+          fi

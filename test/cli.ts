@@ -135,7 +135,7 @@ section("cli: diff");
   writeFileSync(a, toJSON(ir(`await charge(1); await ship(1);`)));
   writeFileSync(b, toJSON(ir(`await charge(1); if (input.gift) { await acts.wrap(1); } await ship(1);`)));
   const diff = cli(["diff", a, b, "--exit-code"]);
-  check("diff lists added steps and can fail the build", diff.status === 1 && /\+ Wrap +\[activity\] main\/activity:wrap#1/.test(diff.stdout) && /\+ Gift set\? +\[decision\]/.test(diff.stdout), diff.stdout);
+  check("diff lists added steps and can fail the build", diff.status === 1 && /\+ Added branch "Gift set\?" after "Charge", with 1 new step: "Wrap"\./.test(diff.stdout), diff.stdout);
   check("diff of a file with itself says so", /No step changes/.test(cli(["diff", a, a]).stdout));
 }
 

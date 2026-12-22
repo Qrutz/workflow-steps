@@ -1,0 +1,123 @@
+name: workflow-steps
+description: >-
+  Step diagrams for Temporal TypeScript workflows. Fails when the committed diagrams are
+  stale, and comments on a pull request with what changed in each workflow.
+author: Rhetra
+branding:
+  icon: git-pull-request
+  color: gray-dark
+
+inputs:
+  paths:
+    description: Files or directories that hold workflow code, separated by spaces or newlines.
+    required: true
+  mode:
+    description: >-
+      "diff" comments on the pull request with what changed. "check" fails when the
+      diagrams in "out" are stale. "both" does both.
+    default: diff
+  out:
+    description: The directory with the committed diagrams. Needed for "check".
+    default: ""
+  version:
+    description: >-
+      An npm version of workflow-steps to run with npx, for example "0.1.0". Empty: build
+      the CLI from the same commit as this action, which needs no npm release.
+    default: ""
+  project:
+    description: A tsconfig.json, to follow "paths" aliases.
+    default: ""
+  config:
+    description: An adapter config file, for a wrapper SDK.
+    default: ""
+  comment:
+    description: >-
+      "true" posts one comment on the pull request and keeps it up to date. "false"
+      writes the job summary only.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # Nothing from the event or the inputs is pasted into a script. It all arrives as
+    # environment variables, so a branch name or a path cannot become shell code.
+    - name: Set up workflow-steps
+      shell: bash
+      env:
+        WS_MODE: ${{ inputs.mode }}
+        WS_VERSION: ${{ inputs.version }}
+        WS_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        case "$WS_MODE" in check|diff|both) ;; *) echo "::error::workflow-steps: mode must be check, diff or both"; exit 2 ;; esac
+        bin="$RUNNER_TEMP/workflow-steps"
+        if [ -n "$WS_VERSION" ]; then
+          if ! [[ "$WS_VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]]; then echo "::error::workflow-steps: version must be an npm version or tag, for example 0.1.0"; exit 2; fi
+          printf '#!/usr/bin/env bash\nexec npx --yes workflow-steps@%s "$@"\n' "$WS_VERSION" > "$bin"
+        else
+          if [ ! -f "$WS_ACTION_PATH/dist/cli.js" ]; then
+            (cd "$WS_ACTION_PATH" && npm ci --ignore-scripts --no-audit --no-fund && npm run build) >&2
+          fi
+          printf '#!/usr/bin/env bash\nexec node %q "$@"\n' "$WS_ACTION_PATH/dist/cli.js" > "$bin"
+        fi
+        chmod +x "$bin"
+
+    - name: Diff the workflows of this pull request
+      if: inputs.mode == 'diff' || inputs.mode == 'both'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WS_PATHS: ${{ inputs.paths }}
+        WS_PROJECT: ${{ inputs.project }}
+        WS_CONFIG: ${{ inputs.config }}
+        WS_COMMENT: ${{ inputs.comment }}
+        WS_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        WS_PR: ${{ github.event.pull_request.number }}
+        WS_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      run: |
+        set -euo pipefail
+        if [ -z "$WS_BASE_SHA" ]; then echo "::notice::workflow-steps: the diff runs on pull_request events only. Skipped."; exit 0; fi
+        read -r -a paths <<< "$(printf '%s' "$WS_PATHS" | tr '\n' ' ')"
+        args=(diff --base "$WS_BASE_SHA" --format markdown --exit-code)
+        if [ -n "$WS_PROJECT" ]; then args+=(--project "$WS_PROJECT"); fi
+        if [ -n "$WS_CONFIG" ]; then args+=(--config "$WS_CONFIG"); fi
+        # A default checkout is shallow and does not hold the base commit. Fetch that one commit.
+        git cat-file -e "$WS_BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WS_BASE_SHA"
+        body="$RUNNER_TEMP/workflow-steps-diff.md"
+        status=0
+        "$RUNNER_TEMP/workflow-steps" "${args[@]}" "${paths[@]}" > "$body" || status=$?
+        # 0: nothing changed. 1: something changed. Anything else: the diff itself failed.
+        if [ "$status" -gt 1 ]; then exit "$status"; fi
+        cat "$body" >> "$GITHUB_STEP_SUMMARY"
+        if [ "$WS_COMMENT" != "true" ]; then exit 0; fi
+        if [ "$WS_HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+          echo "::notice::workflow-steps: this pull request comes from a fork, so the token cannot comment. The diff is in the job summary."
+          exit 0
+        fi
+        # One comment per pull request, found again by its first line. When nothing changed:
+        # no new comment, and an older one is updated to say so.
+        api="repos/$GITHUB_REPOSITORY/issues"
+        mine='.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- workflow-steps-diff -->"))) | .id'
+        id="$(gh api "$api/$WS_PR/comments" --paginate --jq "$mine" | head -n 1)" || id=""
+        if [ -n "$id" ]; then
+          jq -Rs '{body: .}' "$body" | gh api -X PATCH "$api/comments/$id" --input - > /dev/null
+        elif [ "$status" -eq 1 ]; then
+          jq -Rs '{body: .}' "$body" | gh api -X POST "$api/$WS_PR/comments" --input - > /dev/null
+        fi || echo "::warning::workflow-steps: could not write the pull request comment. The job needs 'permissions: pull-requests: write'. The diff is in the job summary."
+
+    - name: Check that the committed diagrams are up to date
+      if: inputs.mode == 'check' || inputs.mode == 'both'
+      shell: bash
+      env:
+        WS_PATHS: ${{ inputs.paths }}
+        WS_OUT: ${{ inputs.out }}
+        WS_PROJECT: ${{ inputs.project }}
+        WS_CONFIG: ${{ inputs.config }}
+      run: |
+        set -euo pipefail
+        if [ -z "$WS_OUT" ]; then echo "::error::workflow-steps: mode check needs the 'out' input, the directory with the committed diagrams"; exit 2; fi
+        read -r -a paths <<< "$(printf '%s' "$WS_PATHS" | tr '\n' ' ')"
+        args=(--out "$WS_OUT" --check)
+        if [ -n "$WS_PROJECT" ]; then args+=(--project "$WS_PROJECT"); fi
+        if [ -n "$WS_CONFIG" ]; then args+=(--config "$WS_CONFIG"); fi
+        "$RUNNER_TEMP/workflow-steps" "${paths[@]}" "${args[@]}"

@@ -1,0 +1,23 @@
+# Both jobs in one file: the stale check on every push and pull request, and the diff
+# comment on pull requests. Copy to .github/workflows/workflow-steps.yml.
+name: Workflow steps
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  workflow-steps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: OWNER/workflow-steps@v0
+        with:
+          mode: both # on a push the diff is skipped and only the check runs
+          paths: src/workflows
+          out: docs/workflows

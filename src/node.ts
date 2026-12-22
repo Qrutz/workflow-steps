@@ -176,3 +176,5 @@ export async function loadConfig(file: string, cwd = process.cwd()): Promise<Ste
 export { checkOutputs, FORMATS, isGenerated, markdownSection, outputFiles, writeOutputs } from "./outputs.js";
 export type { FileReport, FileStatus, OutputFile, OutputFormat, OutputOptions } from "./outputs.js";
 export { toHtml } from "./html.js";
+export { analyseRef, GitError } from "./git.js";
+export type { AnalyseRefOptions } from "./git.js";
