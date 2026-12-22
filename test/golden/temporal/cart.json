@@ -1,5 +1,5 @@
 {
-  "irVersion": "1.0",
+  "irVersion": "1.1",
   "generator": {
     "name": "workflow-steps",
     "version": "0.1.0"
@@ -211,6 +211,28 @@
           ]
         },
         {
+          "id": "cart/loop#1/decision#2:yes/wait#1",
+          "kind": "wait",
+          "subtype": "handlers",
+          "label": "Wait until all handlers finished",
+          "labelSource": "derived",
+          "detail": "signal and update handlers still running",
+          "region": "cart/loop#1/decision#2:yes",
+          "loc": {
+            "file": "entity.ts",
+            "line": 45,
+            "endLine": 45
+          },
+          "sites": [
+            {
+              "file": "entity.ts",
+              "pos": 1797,
+              "end": 1827,
+              "via": []
+            }
+          ]
+        },
+        {
           "id": "cart/loop#1/decision#2:yes/continue-as-new#1",
           "kind": "continue-as-new",
           "label": "Continue as new",
@@ -305,6 +327,7 @@
           "parent": "cart/loop#1",
           "children": [
             "cart/activity:saveSnapshot#1",
+            "cart/loop#1/decision#2:yes/wait#1",
             "cart/loop#1/decision#2:yes/continue-as-new#1"
           ],
           "of": "cart/loop#1/decision#2",
@@ -375,8 +398,14 @@
           "kind": "flow"
         },
         {
-          "id": "cart/activity:saveSnapshot#1->cart/loop#1/decision#2:yes/continue-as-new#1",
+          "id": "cart/activity:saveSnapshot#1->cart/loop#1/decision#2:yes/wait#1",
           "from": "cart/activity:saveSnapshot#1",
+          "to": "cart/loop#1/decision#2:yes/wait#1",
+          "kind": "flow"
+        },
+        {
+          "id": "cart/loop#1/decision#2:yes/wait#1->cart/loop#1/decision#2:yes/continue-as-new#1",
+          "from": "cart/loop#1/decision#2:yes/wait#1",
           "to": "cart/loop#1/decision#2:yes/continue-as-new#1",
           "kind": "flow"
         },

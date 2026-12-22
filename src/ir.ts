@@ -3,7 +3,7 @@
  * layout, documented in docs/ir.md and schema/ir.schema.json.
  */
 
-export const IR_VERSION = "1.0";
+export const IR_VERSION = "1.1";
 
 /** What a node is. A closed set; `subtype` is free and is where adapters put their own words. */
 export type NodeKind =
@@ -29,8 +29,10 @@ export type LabelSource = "summary" | "comment" | "adapter" | "derived";
  *   depth-limit        helper calls nested deeper than the analyser follows
  *   query-step         a step inside a query handler, which Temporal does not allow
  *   unresolved-handler a setHandler whose definition is not a visible defineSignal / defineUpdate / defineQuery
+ *   opaque-call        an awaited call (or a list of closures) the analyser cannot follow: a function passed in,
+ *                      a package import, a class member. It may run steps; nothing proves it does not.
  */
-export type UnknownCode = "computed-name" | "unresolved-import" | "depth-limit" | "query-step" | "unresolved-handler";
+export type UnknownCode = "computed-name" | "unresolved-import" | "depth-limit" | "query-step" | "unresolved-handler" | "opaque-call";
 
 export interface Unknown { code: UnknownCode; message: string }
 

@@ -11,7 +11,8 @@ flowchart TD
     n7(["End"])
     n8{"Applied at least 500 or history long?"}
     n9["Save snapshot"]
-    n10(["Continue as new"])
+    n10{{"Wait until all handlers finished"}}
+    n11(["Continue as new"])
   end
   subgraph msgs["Messages"]
     h1(["signal change"])
@@ -27,4 +28,5 @@ flowchart TD
   n6 --> n7
   n8 -->|"yes"| n9
   n9 --> n10
-  n10 -.->|"next run"| n1
+  n10 --> n11
+  n11 -.->|"next run"| n1

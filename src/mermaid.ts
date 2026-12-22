@@ -103,15 +103,17 @@ function drawWorkflow(wf: Workflow, prefix: string, pad: string, out: string[], 
   if (options.handlers !== false && wf.handlers.length > 0) {
     out.push(`${pad}subgraph ${prefix}msgs["Messages"]`);
     wf.handlers.forEach((h, i) => {
-      const name = h.name === "*" ? "any" : h.name ?? "? (computed)";
+      // A definition the analyser could not read: neither its name nor its kind is known. Not "computed".
+      const unread = h.unknown?.code === "unresolved-handler";
+      const name = h.name === "*" ? "any" : h.name ?? (unread ? "? (definition not read)" : "? (computed)");
       const region = h.region ? regions.get(h.region) : undefined;
       if (region) {
-        out.push(`${pad}  subgraph ${regionRef(region.id)}["${mermaidText(`${h.kind} ${name}`)}"]`);
+        out.push(`${pad}  subgraph ${regionRef(region.id)}["${mermaidText(unread ? `handler ${name}` : `${h.kind} ${name}`)}"]`);
         drawChildren(region.children, `${pad}    `);
         out.push(`${pad}  end`);
       } else {
         if (h.unknown) unknown = true;
-        out.push(`${pad}  ${prefix}h${i + 1}(["${mermaidText(`${h.kind} ${name}`)}"])${h.unknown ? ":::unknown" : ""}`);
+        out.push(`${pad}  ${prefix}h${i + 1}(["${mermaidText(unread ? `handler ${name}` : `${h.kind} ${name}`)}"])${h.unknown ? ":::unknown" : ""}`);
       }
     });
     out.push(`${pad}end`);

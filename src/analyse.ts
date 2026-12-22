@@ -26,8 +26,14 @@
  *     several steps is a `group` region named by the comment at the call or the function.
  *   - Signal and update handlers are listed beside the flow; a handler whose body holds
  *     steps gets its own `handler` region.
+ *     A helper's parameters stand for the call's arguments, so a callback, an activity proxy
+ *     or an object of functions handed in is followed where the helper calls it. A `return`
+ *     inside an inlined function leaves that function: the flow goes on after the call.
  *   - Anything that looks like a step but cannot be resolved statically (`acts[name]()`,
  *     an import that does not resolve) is an `unknown` node with a reason. Never a guess.
+ *     So is an awaited call that cannot be followed (a function passed in, a package
+ *     import, a class member): it may run steps and nothing proves it does not.
+ *   - Which exported functions are workflows: see docs/detection.md.
  *   - Labels: the call's `summary` option, else a ONE-line comment directly above the
  *     statement or trailing on its line (`// @step Label` works at any length), else
  *     derived from the identifier.
@@ -94,21 +100,27 @@ interface Draft {
   noun?: string;
   explicit?: boolean;
   noComment?: boolean;
+  /** A placeholder that turned out not to be needed: not emitted. */
+  dead?: boolean;
 }
 
 interface RDraft { kind: RegionKind; subtype?: string; label: string; detail: string; loc: Loc; of?: string; /** A comment must not replace the label. */ fixedLabel?: boolean }
 
 type Item =
   | { t: "node"; node: Draft; terminal?: boolean }
-  | { t: "branch"; node: Draft; arms: Arm[] }
+  | { t: "branch"; node: Draft; arms: Arm[]; /** A real `switch`: a `break` in an arm leaves it. */ sw?: true }
+  /** One inlined function body: a `return` inside it leaves it, not the run. No region of its own. */
+  | { t: "frame"; body: Seq }
   | { t: "group"; c: RDraft; body: Seq; infinite?: boolean }
   | { t: "fork"; c: RDraft; arms: Seq[] }
   | { t: "try"; c: RDraft; body: Seq; lane: { c: RDraft; body: Seq } };
 
-interface Seq { items: Item[]; ends: boolean; endsBy?: "return" | "throw" | "break" | "continue" }
+interface Seq { items: Item[]; ends: boolean; endsBy?: "return" | "throw" | "break" | "continue"; /** Ends by leaving an inlined function (`fn`) or a switch, not the run or a loop. */ soft?: "fn" | "switch" }
 interface Arm { id: string; label: string; seq: Seq; key: string }
 
-type FnLike = ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression;
+type FnLike = ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration;
+/** A closure put in a list to be run later (`undo.push(() => refund())`). */
+interface Deferred { fn: FnLike; scope: Scope; prop: string | null; used?: boolean; /** The unknown node that stands for it until the place it runs is found. */ note?: Draft | null }
 type MessageKind = "signal" | "query" | "update";
 interface Message { kind: MessageKind; name: string | null }
 
@@ -120,14 +132,24 @@ interface FileInfo {
   /** Exported name → where it lives. */
   exports: Map<string, { local: string } | { from: string; name: string }>;
   stars: string[];
+  /** Imports a value from a Temporal workflow module. */
+  temporal: boolean;
+  /** Imports a value from the client, worker, activity or testing packages and none from a workflow module. */
+  host: boolean;
+  /** Imports both a workflow module and the worker, activity or testing package. */
+  mixed?: boolean;
 }
 
-interface FnRef { fn: FnLike; scope: Scope; name: string }
+/** The call a function body is walked for: its arguments, where they were written, and what they started. */
+interface CallSite { args: readonly ts.Expression[]; scope: Scope; pend?: Map<number, { list: Item[]; items: Item[] }>; inline?: Set<ts.Node>; /** The first parameter is an element of this list of closures. */ first?: Deferred[] }
+interface FnRef { fn: FnLike; scope: Scope; name: string; /** A callback handed to a helper: the helpers being inlined where it was written, not where it is called. */ outer?: Set<ts.Node>; /** The class a method belongs to, for `this`. */ cls?: ts.ClassLikeDeclaration }
 
 type Binding =
   | { k: "fn"; ref: FnRef }
   | { k: "const"; expr: ts.Expression; scope: Scope }
-  | { k: "local" }
+  | { k: "local"; param?: true }
+  | { k: "deferred"; list: Deferred[] }
+  | { k: "class"; decl: ts.ClassLikeDeclaration; scope: Scope }
   | { k: "ext"; module: string; name: string }
   | { k: "rel"; spec: string; name: string; from: FileInfo }
   | { k: "unresolved"; spec: string; name: string };
@@ -138,6 +160,12 @@ interface Scope {
   b: Map<string, Binding>;
   /** Variable → the step whose result it holds. */
   bound: Map<string, Draft>;
+  /** Variables that hold the negation of that result (`const late = !(await condition(..))`). */
+  negated?: Set<string>;
+  /** Variable → steps started without `await` and not yet joined, and the list they sit in. */
+  pending?: Map<string, { list: Item[]; items: Item[] }>;
+  /** The class whose method this scope is the body of. */
+  cls?: { decl: ts.ClassLikeDeclaration; scope: Scope };
 }
 
 type Root =
@@ -149,7 +177,10 @@ type Root =
   | { t: "unresolved"; spec: string; name: string }
   | { t: "message"; m: Message }
   | { t: "trigger" }
-  | { t: "local" };
+  | { t: "deferred"; list: Deferred[] }
+  | { t: "class"; decl: ts.ClassLikeDeclaration; scope: Scope }
+  | { t: "instance"; decl: ts.ClassLikeDeclaration; scope: Scope }
+  | { t: "local"; param?: boolean };
 
 interface Chain { root: Root; segs: ChainSegment[] }
 
@@ -164,6 +195,12 @@ interface Ctx {
   depth: number;
   /** Walking a catch block: a nonCancellable scope there is the compensation itself. */
   inCatch?: boolean;
+  /** Walking a `switch` case: a `break` leaves the switch. */
+  inSwitch?: boolean;
+  /** A helper inlined with its parameters bound to this call's arguments: what its calls are depends on the call. */
+  nocache?: boolean;
+  /** The statement list being built, so a later join can lift steps started earlier out of it. */
+  prior?: Item[];
   wf: WfState;
 }
 
@@ -171,6 +208,10 @@ interface WfState {
   handlers: HandlerDraft[];
   handlerNodes: Set<ts.Node>;
   handlerWrites: Map<string, Message[]>;
+  /** The workflow's file ties it to Temporal: a call that cannot be followed is drawn as unknown. */
+  honest: boolean;
+  /** The workflow function itself calls a function it was handed: it is a wrapper, drawn whole only where it is called. */
+  higherOrder?: boolean;
 }
 
 // ─── Paths (forward slashes, no node:path so the core runs anywhere) ─────────────
@@ -206,6 +247,12 @@ function commonDir(paths: string[]): string {
 // ─── The analyser ────────────────────────────────────────────────────────────────
 
 const TEMPORAL = "@temporalio/workflow";
+/** Temporal packages that run outside the workflow sandbox. A file that imports one of them and no workflow module is not workflow code. */
+export const HOST_MODULES = /^@temporalio\/(client|worker|activity|testing|nexus)(\/|$)/;
+/** Temporal packages that say nothing about which side a file is on. */
+export const NEUTRAL_MODULES = /^@temporalio\/(common|proto|envconfig|plugin|interceptors-opentelemetry)(\/|$)/;
+/** Methods of built-in values: a call of one on a value passed in is not a hidden step. */
+const BUILTIN_METHODS = new Set(["then", "catch", "finally", "push", "pop", "shift", "unshift", "map", "filter", "forEach", "find", "findIndex", "includes", "get", "set", "has", "add", "delete", "clear", "join", "slice", "splice", "sort", "keys", "values", "entries", "toString", "test", "match", "replace", "split", "trim", "next", "at", "concat", "reduce", "some", "every", "flat", "flatMap", "indexOf", "startsWith", "endsWith", "toISOString", "getTime", "toFixed", "padStart", "call", "apply", "bind"]);
 /** Temporal calls that are never steps and are not looked into. */
 const TEMPORAL_QUIET = new Set([
   "defineSignal", "defineQuery", "defineUpdate", "workflowInfo", "allHandlersFinished", "isCancellation",
@@ -229,7 +276,17 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   const inlined = new Set<ts.Node>();
 
   const lineOf = (n: ts.Node, pos: number) => n.getSourceFile().getLineAndCharacterOfPosition(pos).line + 1;
-  const fileOf = (n: ts.Node): string => relTo(root, normPath(n.getSourceFile().fileName));
+  /** A path as the output shows it: relative to the root, else to the entries' own directory. Never absolute. */
+  const entriesDir = commonDir(entries);
+  function relOf(p: string): string {
+    for (const base of [root, entriesDir]) if (base && p.startsWith(base.endsWith("/") ? base : `${base}/`)) return relTo(base, p);
+    const a = (entriesDir || root).split("/").filter(Boolean);
+    const b = p.split("/").filter(Boolean);
+    let i = 0;
+    while (i < a.length && i < b.length - 1 && a[i] === b[i]) i++;
+    return [...a.slice(i).map(() => ".."), ...b.slice(i)].join("/");
+  }
+  const fileOf = (n: ts.Node): string => relOf(normPath(n.getSourceFile().fileName));
   const locOf = (n: ts.Node): Loc => ({ file: fileOf(n), line: lineOf(n, n.getStart()), endLine: lineOf(n, n.getEnd()) });
   const text = (n: ts.Node) => n.getText();
 
@@ -240,17 +297,21 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const source = opts.host.readFile(path);
     if (source === undefined) { files.set(path, null); return null; }
     const sf = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, path.endsWith(".tsx") || path.endsWith(".jsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-    const info: FileInfo = { path, rel: relTo(root, path), sf, scope: undefined as unknown as Scope, exports: new Map(), stars: [] };
+    const info: FileInfo = { path, rel: relOf(path), sf, scope: undefined as unknown as Scope, exports: new Map(), stars: [], temporal: false, host: false };
     info.scope = { file: info, b: new Map(), bound: new Map() };
     files.set(path, info);
     const isExport = (st: ts.Statement) => ts.canHaveModifiers(st) && (ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
     const isDefault = (st: ts.Statement) => ts.canHaveModifiers(st) && (ts.getModifiers(st) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+    let hard = false;
     for (const st of sf.statements) {
       if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier)) {
         if (st.importClause?.isTypeOnly) continue;
         const spec = st.moduleSpecifier.text;
+        if (temporalModules.has(spec) || (/^@temporalio\//.test(spec) && !HOST_MODULES.test(spec) && !NEUTRAL_MODULES.test(spec))) info.temporal = true;
+        else if (HOST_MODULES.test(spec)) { info.host = true; if (!/client/.test(spec)) hard = true; }
         const bind = (local: string, name: string) => {
-          const relative = spec.startsWith(".") || spec.startsWith("/") || (opts.host.resolveModule?.(spec, path) !== undefined);
+          // `#x` is a package.json "imports" alias: always a file of this project.
+          const relative = spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("#") || (opts.host.resolveModule?.(spec, path) !== undefined);
           info.scope.b.set(local, relative ? { k: "rel", spec, name, from: info } : { k: "ext", module: spec, name });
         };
         const c = st.importClause;
@@ -272,6 +333,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         }
       }
       if (ts.isFunctionDeclaration(st) && st.name && isExport(st)) info.exports.set(isDefault(st) ? "default" : st.name.text, { local: st.name.text });
+      if (ts.isClassDeclaration(st) && st.name && isExport(st)) info.exports.set(isDefault(st) ? "default" : st.name.text, { local: st.name.text });
+      // `export default async function () {}` / `export default async () => {}`: registered as "default".
+      const anon = ts.isFunctionDeclaration(st) && !st.name && st.body && isDefault(st) ? st : ts.isExportAssignment(st) && !st.isExportEquals && (ts.isArrowFunction(unwrapExpr(st.expression)) || ts.isFunctionExpression(unwrapExpr(st.expression))) ? unwrapExpr(st.expression) as FnLike : null;
+      if (anon) { info.scope.b.set("\u0000default", { k: "fn", ref: { fn: anon, scope: info.scope, name: "default" } }); info.exports.set("default", { local: "\u0000default" }); }
       if (ts.isVariableStatement(st) && isExport(st)) {
         for (const d of st.declarationList.declarations) {
           if (ts.isIdentifier(d.name)) info.exports.set(d.name.text, { local: d.name.text });
@@ -281,11 +346,41 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (ts.isExportAssignment(st) && !st.isExportEquals && ts.isIdentifier(st.expression)) info.exports.set("default", { local: st.expression.text });
     }
     collectDecls(sf.statements, info.scope);
+    // Activity, worker and test code does not run in the workflow sandbox. A file that also imports a workflow module may still hold a workflow.
+    // One file can hold a workflow and its worker: then only steps that resolve count, and nothing is guessed.
+    if (info.temporal) { info.host = false; info.mixed = hard; }
     return info;
   }
 
+  /** `#lib/x` through the "imports" map of the nearest package.json, as an absolute path. */
+  const pkgImports = new Map<string, Record<string, unknown> | null>();
+  function packageImport(spec: string, from: string): string | null {
+    for (let dir = dirOf(from); ; dir = dirOf(dir)) {
+      let map = pkgImports.get(dir);
+      if (map === undefined) {
+        const raw = opts.host.readFile(`${dir}/package.json`);
+        try { const j = raw ? JSON.parse(raw) as { imports?: Record<string, unknown> } : null; map = j && j.imports && typeof j.imports === "object" ? j.imports : null; } catch { map = null; }
+        pkgImports.set(dir, map);
+      }
+      if (map) {
+        const pick = (v: unknown): string | null => typeof v === "string" ? v : v && typeof v === "object" ? Object.values(v as Record<string, unknown>).map(pick).find((x) => x !== null) ?? null : null;
+        for (const [key, value] of Object.entries(map)) {
+          const target = pick(value);
+          if (!target) continue;
+          if (key === spec) return normPath(`${dir}/${target}`);
+          const star = key.indexOf("*");
+          if (star >= 0 && spec.startsWith(key.slice(0, star)) && spec.endsWith(key.slice(star + 1)) && spec.length >= key.length - 1) {
+            return normPath(`${dir}/${target.replace("*", spec.slice(star, spec.length - (key.length - star - 1)))}`);
+          }
+        }
+        return null;
+      }
+      if (dir === "" || dir === "/") return null;
+    }
+  }
   function resolveSpec(spec: string, from: string): FileInfo | null {
     const tryPaths: string[] = [];
+    if (spec.startsWith("#")) { const viaPkg = packageImport(spec, from); if (viaPkg) { spec = viaPkg; from = "/"; } }
     if (spec.startsWith(".") || spec.startsWith("/")) {
       const base = normPath(spec.startsWith("/") ? spec : `${dirOf(from)}/${spec}`);
       const bare = base.replace(/\.(js|mjs|cjs|jsx)$/, "");
@@ -302,20 +397,26 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     return null;
   }
 
+  const isProjectSpec = (spec: string) => spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("#");
   function exportOf(file: FileInfo, name: string, depth = 0): Binding | undefined {
     if (depth > 12) return undefined;
     const e = file.exports.get(name);
     if (e && "local" in e) return follow(file.scope.b.get(e.local), depth + 1);
     if (e) {
       const target = resolveSpec(e.from, file.path);
-      return target ? exportOf(target, e.name, depth + 1) : { k: "unresolved", spec: e.from, name: e.name };
+      if (target) return exportOf(target, e.name, depth + 1);
+      // A re-export from a package is that package's function, not an unreadable project file.
+      return isProjectSpec(e.from) ? { k: "unresolved", spec: e.from, name: e.name } : { k: "ext", module: e.from, name: e.name };
     }
+    let pkg: string | undefined;
     for (const spec of file.stars) {
       const target = resolveSpec(spec, file.path);
       const b = target ? exportOf(target, name, depth + 1) : undefined;
       if (b) return b;
+      if (!target && !isProjectSpec(spec)) pkg = spec;
     }
-    return undefined;
+    // `export * from "a-package"`: a name found nowhere else comes from there.
+    return pkg ? { k: "ext", module: pkg, name } : undefined;
   }
 
   /** A binding, through relative imports, to where the thing is declared. */
@@ -345,16 +446,23 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     for (let c = s; c; c = c.parent) { const v = c.bound.get(name); if (v) return v; }
     return undefined;
   }
+  function lookupNegated(name: string, s: Scope | undefined): boolean {
+    for (let c = s; c; c = c.parent) if (c.bound.has(name)) return !!c.negated?.has(name);
+    return false;
+  }
   const newScope = (parent: Scope): Scope => ({ parent, file: parent.file, b: new Map(), bound: new Map() });
 
   // ── Declarations ──
   function collectDecls(stmts: readonly ts.Statement[], scope: Scope) {
     for (const st of stmts) {
       if (ts.isFunctionDeclaration(st) && st.name && st.body) scope.b.set(st.name.text, { k: "fn", ref: { fn: st, scope, name: st.name.text } });
+      if (ts.isClassDeclaration(st) && st.name) scope.b.set(st.name.text, { k: "class", decl: st, scope });
       if (!ts.isVariableStatement(st)) continue;
+      const isConst = (st.declarationList.flags & ts.NodeFlags.Const) !== 0;
       for (const d of st.declarationList.declarations) {
         if (ts.isIdentifier(d.name)) {
-          if (!d.initializer) { scope.b.set(d.name.text, { k: "local" }); continue; }
+          // A `let` that is assigned again holds a run-time value: its initialiser says nothing.
+          if (!d.initializer || (!isConst && reassigned(d.name.text, st))) { scope.b.set(d.name.text, { k: "local" }); continue; }
           const init = unwrapExpr(d.initializer);
           if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) scope.b.set(d.name.text, { k: "fn", ref: { fn: init, scope, name: d.name.text } });
           else scope.b.set(d.name.text, { k: "const", expr: init, scope });
@@ -363,14 +471,38 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
           for (const el of d.name.elements) {
             if (!ts.isIdentifier(el.name)) continue;
             const prop = el.propertyName && (ts.isIdentifier(el.propertyName) || ts.isStringLiteralLike(el.propertyName)) ? el.propertyName.text : el.name.text;
+            // `{ [name]: act }`: the member is a run-time value, never the local's name.
+            const computed = el.propertyName && ts.isComputedPropertyName(el.propertyName) ? el.propertyName.expression : null;
             // Decided lazily: the initialiser may be a proxy declared further down.
-            scope.b.set(el.name.text, init && !el.dotDotDotToken ? { k: "const", expr: memberOf(init, prop), scope } : { k: "local" });
+            scope.b.set(el.name.text, init && !el.dotDotDotToken ? { k: "const", expr: computed ? elementOf(init, computed) : memberOf(init, prop), scope } : { k: "local" });
           }
         } else if (ts.isArrayBindingPattern(d.name)) {
           for (const el of d.name.elements) if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) scope.b.set(el.name.text, { k: "local" });
         }
       }
     }
+  }
+  /** Is this `let`/`var` assigned anywhere in the function (or file) that declares it? */
+  const assignedIn = new WeakMap<ts.Node, Set<string>>();
+  function reassigned(name: string, decl: ts.Node): boolean {
+    let c: ts.Node = decl.parent;
+    while (c.parent && !ts.isFunctionLike(c) && !ts.isSourceFile(c)) c = c.parent;
+    let set = assignedIn.get(c);
+    if (!set) {
+      set = new Set();
+      const out = set;
+      const visit = (x: ts.Node) => {
+        if (ts.isBinaryExpression(x) && x.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && x.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isIdentifier(x.left)) out.add(x.left.text);
+        if ((ts.isPostfixUnaryExpression(x) || ts.isPrefixUnaryExpression(x)) && (x.operator === ts.SyntaxKind.PlusPlusToken || x.operator === ts.SyntaxKind.MinusMinusToken) && ts.isIdentifier(x.operand)) out.add(x.operand.text);
+        ts.forEachChild(x, visit);
+      };
+      visit(c);
+      assignedIn.set(c, set);
+    }
+    return set.has(name);
+  }
+  function elementOf(obj: ts.Expression, key: ts.Expression): ts.Expression {
+    return Object.assign(ts.factory.createElementAccessExpression(obj, key), { __synthetic: true });
   }
   /** `const { charge } = acts` reads as `const charge = acts.charge`. */
   const memberCache = new Map<string, ts.Expression>();
@@ -395,13 +527,51 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         case "rel": return { root: { t: "ns", file: b.from }, segs: [{ name: `\u0000${b.spec}` }] };
         case "fn": return { root: { t: "fn", ref: b.ref }, segs: [] };
         case "unresolved": return { root: { t: "unresolved", spec: b.spec, name: b.name }, segs: [] };
-        case "local": return { root: { t: "local" }, segs: [] };
+        case "local": return { root: { t: "local", param: !!b.param }, segs: [] };
+        case "deferred": return { root: { t: "deferred", list: b.list }, segs: [] };
+        case "class": return { root: { t: "class", decl: b.decl, scope: b.scope }, segs: [] };
         case "const": return classifyValue(chainOf(b.expr, b.scope, depth + 1), b.scope) ?? { root: { t: "local" }, segs: [] };
       }
     }
+    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return { root: { t: "fn", ref: { fn: e, scope, name: "" } }, segs: [] };
+    if (e.kind === ts.SyntaxKind.ThisKeyword) {
+      for (let c: Scope | undefined = scope; c; c = c.parent) if (c.cls) return { root: { t: "instance", decl: c.cls.decl, scope: c.cls.scope }, segs: [] };
+      return null;
+    }
+    // `(urgent ? quick : slow).explain()`: one proxy or the other, the member is the same either way.
+    if (ts.isConditionalExpression(e)) {
+      const a = chainOf(e.whenTrue, scope, depth + 1);
+      const b = chainOf(e.whenFalse, scope, depth + 1);
+      if (!a || !b || a.root.t !== b.root.t) return null;
+      if (a.root.t === "proxy" && a.segs.length === 0 && b.segs.length === 0) return a;
+      if (a.root.t === "activity" && b.root.t === "activity" && a.root.name === b.root.name) return a;
+      if (a.root.t === "ext" && b.root.t === "ext" && isTemporalModule(a.root.module) && a.root.module === b.root.module && a.root.module !== null && a.segs.length === 1 && b.segs.length === 1 && !a.segs[0]!.args && !b.segs[0]!.args) return a;
+      return null;
+    }
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+      // A member of an object literal the parser can see (`steps.discover`, `opts.check`).
+      const key = ts.isPropertyAccessExpression(e) ? e.name.text : ts.isStringLiteralLike(e.argumentExpression) ? e.argumentExpression.text : null;
+      const o = key !== null ? objectOf(e.expression, scope, depth + 1) : null;
+      if (o) { const m = memberChain(o, key!, depth + 1); if (m) return m; }
+      // An element of a list of closures put aside for later (`tasks[i]`).
+      if (ts.isElementAccessExpression(e) && key === null && ts.isIdentifier(unwrapExpr(e.expression))) {
+        const list = deferredOf(lookup((unwrapExpr(e.expression) as ts.Identifier).text, scope));
+        if (list.length > 0) return { root: { t: "deferred", list }, segs: [] };
+      }
       const r = chainOf(e.expression, scope, depth + 1);
       if (!r) return null;
+      if ((r.root.t === "instance" || r.root.t === "class") && r.segs.length === 0 && key !== null) {
+        const m = classMember(r.root.decl, key, r.root.t === "class");
+        if (!m) return { root: r.root, segs: [{ name: key }] };
+        if (ts.isMethodDeclaration(m) && m.body) return { root: { t: "fn", ref: { fn: m, scope: r.root.scope, name: key, cls: r.root.decl } }, segs: [] };
+        if (ts.isPropertyDeclaration(m) && m.initializer) {
+          const init = unwrapExpr(m.initializer);
+          if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) return { root: { t: "fn", ref: { fn: init, scope: r.root.scope, name: key, cls: r.root.decl } }, segs: [] };
+          const s2 = newScope(r.root.scope); s2.cls = { decl: r.root.decl, scope: r.root.scope };
+          return classifyValue(chainOf(m.initializer, s2, depth + 1), s2);
+        }
+        return { root: r.root, segs: [{ name: key }] };
+      }
       const seg: ChainSegment = ts.isPropertyAccessExpression(e) ? { name: e.name.text }
         : ts.isStringLiteralLike(e.argumentExpression) ? { name: e.argumentExpression.text } : { name: "[]", dynamic: true };
       // A namespace import of a project file: the member is that file's export.
@@ -418,9 +588,169 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (ts.isCallExpression(e) || ts.isNewExpression(e)) {
       const r = chainOf(e.expression, scope, depth + 1);
       if (!r) return null;
+      if (r.root.t === "class" && r.segs.length === 0 && ts.isNewExpression(e)) return { root: { t: "instance", decl: r.root.decl, scope: r.root.scope }, segs: [] };
+      // What a visible function returns, when that is something to call (`grading(minutes).grade()`, a helper that hands back a helper).
+      if (r.root.t === "fn" && r.segs.length === 0 && ts.isCallExpression(e)) {
+        const ret = returnOf(r.root.ref, e.arguments, scope);
+        const c = ret ? chainOf(ret.expr, ret.scope, depth + 1) : null;
+        if (c && c.root.t !== "local" && !(c.root.t === "ext" && c.root.module === null)) return c;
+      }
       return classifyValue(called(r, e.arguments ?? []), scope);
     }
     return null;
+  }
+
+  /** The expression a function returns when it has one obvious result: an expression body, or a last `return`. */
+  function returnOf(ref: FnRef, args?: readonly ts.Expression[], argScope?: Scope): { expr: ts.Expression; scope: Scope } | null {
+    const fn = ref.fn;
+    if (!fn.body) return null;
+    const scope = newScope(ref.scope);
+    if (ref.cls) scope.cls = { decl: ref.cls, scope: ref.scope };
+    bindParams(fn, scope, args && argScope ? { args, scope: argScope } : undefined);
+    if (!ts.isBlock(fn.body)) return { expr: fn.body, scope };
+    collectDecls(fn.body.statements, scope);
+    const last = fn.body.statements[fn.body.statements.length - 1];
+    return last && ts.isReturnStatement(last) && last.expression ? { expr: last.expression, scope } : null;
+  }
+
+  /** An object literal an expression stands for, through constants, members and what visible functions return. */
+  function objectOf(e: ts.Expression, scope: Scope, depth = 0): { obj: ts.ObjectLiteralExpression; scope: Scope } | null {
+    if (depth > 12) return null;
+    e = unwrapExpr(e);
+    if (ts.isObjectLiteralExpression(e)) return { obj: e, scope };
+    if (ts.isIdentifier(e)) { const b = lookup(e.text, scope); return b?.k === "const" && !(b.expr as { __synthetic?: boolean }).__synthetic ? objectOf(b.expr, b.scope, depth + 1) : null; }
+    if (ts.isPropertyAccessExpression(e)) {
+      const o = objectOf(e.expression, scope, depth + 1);
+      const p = o ? memberExpr(o.obj, e.name.text) : null;
+      return o && p && !ts.isMethodDeclaration(p) ? objectOf(p, o.scope, depth + 1) : null;
+    }
+    if (ts.isCallExpression(e)) {
+      const c = chainOf(e.expression, scope, depth + 1);
+      if (!c || c.root.t !== "fn" || c.segs.length !== 0) return null;
+      const ret = returnOf(c.root.ref, e.arguments, scope);
+      return ret ? objectOf(ret.expr, ret.scope, depth + 1) : null;
+    }
+    return null;
+  }
+  function memberExpr(obj: ts.ObjectLiteralExpression, key: string): ts.Expression | ts.MethodDeclaration | null {
+    for (const p of obj.properties) {
+      if (!p.name || !(ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) || p.name.text !== key) continue;
+      if (ts.isPropertyAssignment(p)) return p.initializer;
+      if (ts.isShorthandPropertyAssignment(p)) return p.name;
+      if (ts.isMethodDeclaration(p)) return p;
+    }
+    return null;
+  }
+  function memberChain(o: { obj: ts.ObjectLiteralExpression; scope: Scope }, key: string, depth: number): Chain | null {
+    const m = memberExpr(o.obj, key);
+    if (!m) return null;
+    if (ts.isMethodDeclaration(m)) return m.body ? { root: { t: "fn", ref: { fn: m, scope: o.scope, name: key } }, segs: [] } : null;
+    const u = unwrapExpr(m);
+    if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) return { root: { t: "fn", ref: { fn: u, scope: o.scope, name: key } }, segs: [] };
+    return classifyValue(chainOf(m, o.scope, depth + 1), o.scope);
+  }
+  function classMember(decl: ts.ClassLikeDeclaration, key: string, isStatic: boolean): ts.ClassElement | null {
+    for (const m of decl.members) {
+      if (!m.name || !ts.isIdentifier(m.name) || m.name.text !== key) continue;
+      const st = ts.canHaveModifiers(m) && (ts.getModifiers(m) ?? []).some((x) => x.kind === ts.SyntaxKind.StaticKeyword);
+      if (st === isStatic && (ts.isMethodDeclaration(m) || ts.isPropertyDeclaration(m))) return m;
+    }
+    return null;
+  }
+
+  // ── Closures put aside in a list and run later (saga compensations, thunk pools) ──
+  const deferred = new Map<Binding, Deferred[]>();
+  function deferredOf(b: Binding | undefined): Deferred[] {
+    if (!b) return [];
+    const known = deferred.get(b);
+    if (known) return known;
+    // `const tasks = xs.map((x) => () => step(x))`: a list of thunks, one shape.
+    if (b.k === "const") {
+      const e = unwrapExpr(b.expr);
+      if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "map" && e.arguments[0]) {
+        const outer = unwrapExpr(e.arguments[0]);
+        if ((ts.isArrowFunction(outer) || ts.isFunctionExpression(outer)) && !ts.isBlock(outer.body)) {
+          const inner = unwrapExpr(outer.body as ts.Expression);
+          if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) {
+            const s = newScope(b.scope);
+            for (const p of outer.parameters) bindLocal(p.name, s);
+            const list: Deferred[] = [{ fn: inner, scope: s, prop: null }];
+            deferred.set(b, list);
+            return list;
+          }
+        }
+      }
+    }
+    return [];
+  }
+  /** The closures an iterated expression holds: the list itself, reversed, copied. */
+  function listOf(e: ts.Expression, scope: Scope): Deferred[] {
+    let u = unwrapExpr(e);
+    for (let i = 0; i < 4; i++) {
+      if (ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression) && ["reverse", "slice", "toReversed", "concat"].includes(u.expression.name.text)) u = unwrapExpr(u.expression.expression);
+      else if (ts.isArrayLiteralExpression(u) && u.elements.length === 1 && ts.isSpreadElement(u.elements[0]!)) u = unwrapExpr(u.elements[0].expression);
+      else break;
+    }
+    return ts.isIdentifier(u) ? deferredOf(lookup(u.text, scope)) : [];
+  }
+  /** `undo.push(() => refund())`, `undo.unshift({ fn: () => refund() })`: remembered against the list. */
+  function recordDeferred(call: ts.CallExpression, ctx: Ctx): boolean {
+    const callee = call.expression;
+    if (!ts.isPropertyAccessExpression(callee) || !["push", "unshift"].includes(callee.name.text) || !ts.isIdentifier(unwrapExpr(callee.expression))) return false;
+    const b = lookup((unwrapExpr(callee.expression) as ts.Identifier).text, ctx.scope);
+    if (!b) return false;
+    const found: Deferred[] = [];
+    for (const a of call.arguments) {
+      const u = unwrapExpr(a);
+      if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) found.push({ fn: u, scope: ctx.scope, prop: null });
+      else if (ts.isObjectLiteralExpression(u)) {
+        for (const p of u.properties) {
+          if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) { const i = unwrapExpr(p.initializer); if (ts.isArrowFunction(i) || ts.isFunctionExpression(i)) found.push({ fn: i, scope: ctx.scope, prop: p.name.text }); }
+          if (ts.isMethodDeclaration(p) && ts.isIdentifier(p.name) && p.body) found.push({ fn: p, scope: ctx.scope, prop: p.name.text });
+        }
+      }
+    }
+    if (found.length === 0) return false;
+    const list = deferred.get(b) ?? [];
+    for (const f of found) if (!list.some((x) => x.fn === f.fn)) list.push(f);
+    deferred.set(b, list);
+    return true;
+  }
+
+  /** Parameters as locals, then each one as the argument it was called with, when that is something the walk can follow. */
+  function bindParams(fn: FnLike, scope: Scope, call?: CallSite): boolean {
+    let bound = false;
+    fn.parameters.forEach((p, i) => {
+      bindLocal(p.name, scope, true);
+      const started = call?.pend?.get(i);
+      if (started && ts.isIdentifier(p.name)) (scope.pending ??= new Map()).set(p.name.text, started);
+      if (i === 0 && call?.first && ts.isIdentifier(p.name)) { scope.b.set(p.name.text, { k: "deferred", list: call.first }); bound = true; return; }
+      const a = call?.args[i];
+      if (!a || p.dotDotDotToken || ts.isSpreadElement(a)) return;
+      if (ts.isIdentifier(p.name)) { const b = argBinding(a, call!.scope, p.name.text, call!.inline); if (b) { scope.b.set(p.name.text, b); bound = true; } return; }
+      if (!ts.isObjectBindingPattern(p.name)) return;
+      const o = objectOf(a, call!.scope);
+      for (const el of p.name.elements) {
+        if (!ts.isIdentifier(el.name) || el.dotDotDotToken) continue;
+        const key = el.propertyName && (ts.isIdentifier(el.propertyName) || ts.isStringLiteralLike(el.propertyName)) ? el.propertyName.text : el.name.text;
+        const m = o ? memberExpr(o.obj, key) : null;
+        const b = m && ts.isMethodDeclaration(m) ? (m.body ? { k: "fn" as const, ref: { fn: m, scope: o!.scope, name: key } } : undefined)
+          : m ? argBinding(m, o!.scope, key, call!.inline) : o ? undefined : argBinding(memberOf(a, key), call!.scope, key);
+        if (b) { scope.b.set(el.name.text, b); bound = true; }
+      }
+    });
+    return bound;
+  }
+  function argBinding(a: ts.Expression, s: Scope, name: string, outer?: Set<ts.Node>): Binding | undefined {
+    if (ts.isAwaitExpression(skipParens(a))) return undefined;
+    const u = unwrapExpr(a);
+    if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) return { k: "fn", ref: { fn: u, scope: s, name, ...(outer ? { outer } : {}) } };
+    if (ts.isStringLiteralLike(u) || ts.isNumericLiteral(u) || ts.isObjectLiteralExpression(u)) return { k: "const", expr: u, scope: s };
+    // A name is the caller's own binding: the same list, the same function, the same proxy.
+    if (ts.isIdentifier(u)) { const b = lookup(u.text, s); return b && !(b.k === "local" && !b.param && deferredOf(b).length === 0) ? b : undefined; }
+    const c = chainOf(u, s);
+    if (c && c.root.t !== "local" && !(c.root.t === "ext" && c.root.module === null)) return { k: "const", expr: u, scope: s };
+    return objectOf(u, s) ? { k: "const", expr: u, scope: s } : undefined;
   }
   function bindingChain(b: Binding, depth: number): Chain | null {
     switch (b.k) {
@@ -546,7 +876,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const ms = msOf(e, scope);
       return ms !== null ? durationText(ms) : null;
     }
-    if (ts.isCallExpression(e)) {
+    // `Math.min(x, "1 hour")` is at most an hour. Any other call is a computation.
+    if (ts.isCallExpression(e) && text(e.expression) === "Math.min") {
       for (const a of e.arguments) { const d = durationOf(a, scope, depth + 1); if (d) return `up to ${d.replace(/^up to /, "")}`; }
     }
     return null;
@@ -591,7 +922,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const s = nameOf(subject, scope);
     const us = unwrapExpr(subject);
     const isLen = ts.isPropertyAccessExpression(us) && (us.name.text === "length" || us.name.text === "size");
-    const v = value ? valueOf(value, scope) : "";
+    let v = value ? valueOf(value, scope) : "";
+    // `id === active?.id`: both sides read "id"; the right one says whose.
+    const uv = value ? unwrapExpr(value) : undefined;
+    if (uv && v === s && ts.isPropertyAccessExpression(uv)) v = `${nameOf(uv.expression, scope)} ${v}`;
     const emptyish = value && (["\"\"", "''", "null", "undefined"].includes(text(value)));
     if (op === "exists") return neg ? `no ${s}` : `${s} set`;
     if (emptyish && (op === "neq" || op === "eq")) return (op === "neq") !== neg ? `${s} set` : `no ${s}`;
@@ -630,6 +964,16 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         return `${nameOf(c.expression, scope)} ${neg ? "lacks" : "has"} ${nameOf(e.arguments[0], scope)}`;
       }
       if (ts.isIdentifier(c)) return neg ? `not ${words(c.text)}` : words(c.text);
+      if (ts.isPropertyAccessExpression(c)) {
+        const m = c.name.text;
+        const a0 = e.arguments[0];
+        if ((m === "startsWith" || m === "endsWith") && a0) return `${nameOf(c.expression, scope)} ${neg ? "does not " : ""}${m === "startsWith" ? "start" : "end"}${neg ? "" : "s"} with ${valueOf(a0, scope)}`;
+        if (m === "every" || m === "some") return `${neg ? "not " : ""}${m === "every" ? "all" : "any"} ${nameOf(c.expression, scope)} match`;
+        if (m === "isArray" && a0) return `${nameOf(a0, scope)} ${neg ? "is not" : "is"} a list`;
+        // `x.isReady()`, `timer.hasFired()`: the method is the question.
+        const w = words(m);
+        if (/^(is|has|have|can|should|are|was|were|did|does) /.test(w)) return neg ? (/^is /.test(w) ? w.replace(/^is /, "not ") : `not ${w}`) : w;
+      }
     }
     const s = nameOf(e, scope);
     if (s === "history long") return neg ? "history short" : s;
@@ -699,18 +1043,26 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
     return null;
   }
+  /** Where a trailing comment on the statement's first line starts, by the scanner: a `//` inside a string is not a comment. */
   function firstLineEnd(st: ts.Node): number {
     const start = st.getStart();
     const full = st.getSourceFile().getFullText();
     const nl = full.indexOf("\n", start);
     const lineEnd = nl < 0 ? full.length : nl;
-    // Position just before a trailing `//` on that line, so the scanner finds it.
-    const slash = full.slice(start, lineEnd).indexOf("//");
-    if (slash < 0) return lineEnd;
-    let p = start + slash;
-    while (p > start && /\s/.test(full[p - 1]!)) p--;
-    return p;
+    if (full.slice(start, lineEnd).indexOf("//") < 0) return lineEnd;
+    const sc = ts.createScanner(ts.ScriptTarget.Latest, false, st.getSourceFile().languageVariant, full.slice(start, lineEnd));
+    let last = start;
+    for (let k = sc.scan(); k !== ts.SyntaxKind.EndOfFileToken; k = sc.scan()) {
+      if (k === ts.SyntaxKind.SingleLineCommentTrivia) return last;
+      if (k !== ts.SyntaxKind.WhitespaceTrivia && k !== ts.SyntaxKind.MultiLineCommentTrivia) last = start + sc.getTokenEnd();
+    }
+    return lineEnd;
   }
+  /**
+   * A comment as a step label, when it reads like one. `@step Label` always does. Otherwise
+   * it has to be short and name the step: notes to the next developer (a sentence, a caveat,
+   * code, a TODO, a lint directive) are not labels.
+   */
   function cleanComment(raw: string): string | null {
     if (raw.startsWith("/*")) {
       if (/\n/.test(raw)) return null;
@@ -719,8 +1071,13 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const s = raw.trim();
     const step = /^@step\s+(.+)$/.exec(s);
     if (step) return step[1]!.trim();
-    if (!s || /[─━]|={3,}/.test(s) || s.length > 60) return null;
-    if (/^(eslint|@ts-|prettier|TODO|FIXME|NOTE\b|istanbul|c8|biome)/i.test(s)) return null;
+    // A capitalised phrase is written as a title; a lower-case one is a label only when it is a few words.
+    if (!s || /[─━]|={3,}/.test(s) || s.length > 60 || (/^[^A-Z]/.test(s) && s.split(/\s+/).length > 6)) return null;
+    if (/^(eslint|@ts-|ts-|prettier|TODO|FIXME|HACK|XXX|NOTE\b|NB\b|istanbul|c8|biome|v8|deno-|@|#)/i.test(s)) return null;
+    // Code, or prose about code.
+    if (/[`(){}\[\];=<>]|=>|https?:|\w\.\w|\w\(/.test(s) || /[.!?]\s+\S/.test(s) || /[,:]$/.test(s)) return null;
+    // A remark, not a name: it opens the way a sentence about the code does.
+    if (/^(this|that|these|those|it|its|it's|we|i|you|they|there|here|if|when|while|because|since|so|but|and|or|also|then|otherwise|else|must|should|shouldn't|can|can't|cannot|could|would|may|might|will|won't|don't|do not|does|doesn't|never|always|only|just|see|e\.g|i\.e|in case|for now|no need|not|make sure|ensure that|assume|assumes|returns?|temporary|workaround|same as|unless|until|why|how|what)\b/i.test(s)) return null;
     return s.replace(/\.$/, "");
   }
 
@@ -868,9 +1225,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     switch (info.name) {
       case "sleep": {
         const summary = summaryOf(a[1], scope);
-        const d = durationOf(a[0], scope) ?? "a while";
+        const d = durationOf(a[0], scope);
         const ms = msOf(a[0], scope);
-        return step("timer", "timer", summary ?? `Wait ${d.replace(/^up to /, "")}`, "durable timer", {
+        // A length worked out at run time is said to be so, never shown as a number.
+        return step("timer", "timer", summary ?? (d ? `Wait ${d.replace(/^up to /, "")}` : "Wait, time computed"), d ? "durable timer" : `durable timer · ${a[0] ? clip(text(a[0]), 40) : "no duration"}`, {
           callee: "sleep", ...(ms !== null ? { durationMs: ms } : {}), ...(summary ? { summary, labelSource: "summary" as const, explicit: true } : {}),
         });
       }
@@ -878,7 +1236,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const pred = a[0];
         if (!pred) return null;
         const pc = chainOf(pred, scope);
-        if (isT(pc, "allHandlersFinished")) return { t: "quiet" };
+        // `condition(allHandlersFinished)`: the drain before the run ends or continues as new.
+        if (isT(pc, "allHandlersFinished") || isT(chainOf(predicateBody(pred, scope), scope), "allHandlersFinished")) {
+          return step("wait", "wait", "Wait until all handlers finished", "signal and update handlers still running", { subtype: "handlers", callee: "condition:handlers" });
+        }
         const msgs = messagesRead(pred, ctx);
         const timeout = a[1] ? durationOf(a[1], scope) ?? "a timeout" : null;
         const ms = a[1] ? msOf(a[1], scope) : null;
@@ -900,14 +1261,23 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       case "startChild":
       case "executeChild": {
         const fn = info.name;
+        const started = a[0] && ts.isIdentifier(unwrapExpr(a[0])) ? lookupFn((unwrapExpr(a[0]) as ts.Identifier).text, scope) : undefined;
+        if (started) startedAsChild.add(started.fn);
         const wt = a[0] ? staticString(a[0], scope) ?? templateText(a[0], scope) ?? childTypeName(a[0], scope) : null;
         const isStatic = a[0] ? staticString(a[0], scope) !== null || ts.isIdentifier(unwrapExpr(a[0])) : false;
         const exp = wt ? wt.split(".").pop() ?? wt : "child workflow";
         const summary = summaryOf(a[1], scope);
-        return step("child", wt && isStatic ? `child:${wt}` : "child", summary ?? `${fn === "startChild" ? "Start" : "Run"} ${words(exp)}`, `child workflow ${clip(wt ?? "chosen at run time", 60)}`, {
+        return step("child", wt && isStatic ? `child:${wt}` : "child", summary ?? `${fn === "startChild" ? "Start" : "Run"} ${words(exp).replace(fn === "startChild" ? /^start (?=\S)/ : /^run (?=\S)/, "")}`, `child workflow ${clip(wt ?? "chosen at run time", 60)}`, {
           subtype: fn === "startChild" ? "start" : "execute", callee: fn, ...(wt && isStatic ? { name: wt } : {}),
           ...(summary ? { summary, labelSource: "summary" as const, explicit: true } : {}),
         });
+      }
+      case "setTimeout": {
+        // Inside the workflow sandbox the SDK makes `setTimeout` a durable timer.
+        if (info.module !== null || !ctx.wf.honest) return null;
+        const d = durationOf(a[1], scope);
+        const ms = msOf(a[1], scope);
+        return { t: "step", skipArgs: true, draft: { kind: "timer", key: "timer", label: d ? `Wait ${d.replace(/^up to /, "")}` : "Wait, time computed", labelSource: "derived", detail: "durable timer · setTimeout", callee: "setTimeout", ...(ms !== null && d ? { durationMs: ms } : {}) } };
       }
       case "continueAsNew":
       case "makeContinueAsNewFunc.()":
@@ -930,6 +1300,25 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       case "startChild.result":
         return step("wait", "wait", "Wait for child", "child workflow result", { subtype: "child-result", callee: "result" });
     }
+    // Nexus: `createNexusServiceClient({ service, endpoint }).executeOperation(op, ..)`.
+    if (/^createNexus(Service)?Client\./.test(info.name)) {
+      const m = info.path[1];
+      const client = info.chain[0]?.args?.[0];
+      const ep = client ? prop(client, "endpoint") : undefined;
+      const endpoint = ep ? staticString(ep, scope) : null;
+      const opArg = info.chain[1]?.args?.[0] ?? a[0];
+      const op = opArg ? staticString(opArg, scope) ?? (ts.isPropertyAccessExpression(unwrapExpr(opArg)) ? (unwrapExpr(opArg) as ts.PropertyAccessExpression).name.text : null) : null;
+      const where = [op ?? "operation chosen at run time", endpoint ? `endpoint ${endpoint}` : null].filter(Boolean).join(" · ");
+      const summary = summaryOf(a[2], scope);
+      if (info.path.length === 2 && (m === "executeOperation" || m === "startOperation")) {
+        return step("activity", op ? `nexus:${op}` : "nexus", summary ?? `${m === "startOperation" ? "Start " : ""}${op ? (m === "startOperation" ? words(op) : cap(words(op))) : "Nexus operation"}`, `nexus operation · ${where}`, {
+          subtype: m === "startOperation" ? "nexus-start" : "nexus", callee: `nexus:${m}`, ...(op ? { name: op } : {}), ...(summary ? { summary, labelSource: "summary" as const, explicit: true } : {}),
+        });
+      }
+      if (info.path.length === 3 && m === "startOperation" && info.path[2] === "result") {
+        return step("wait", "wait", `Wait for ${op ? words(op) : "the operation"}`, "nexus operation result", { subtype: "nexus-result", callee: "nexus:result" });
+      }
+    }
     if (info.path.length === 1 && TEMPORAL_QUIET.has(info.name)) return { t: "quiet" };
     if (info.path[0] === "log" && info.path.length === 2) return { t: "quiet" };
     return null;
@@ -943,6 +1332,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       name = c && c.root.t === "message" ? c.root.m.name : staticString(def, ctx.scope);
     }
     const shown = name ?? (def && ts.isIdentifier(def) ? def.text : "a signal");
+    // The name is a run-time value: the signal is real, which one is not known.
+    if (!name && def && !(chainOf(def, ctx.scope)?.root.t === "message")) {
+      return step("unknown", "unknown", "Signal chosen at run time", clip(`signal named by ${text(def)} → ${to}`, 90), { unknown: { code: "computed-name", message: "the signal name is computed at run time" }, callee: "signal[]" });
+    }
     return step("signal", name ? `signal:${name}` : "signal", `Signal ${words(shown)}`, `signal ${shown} → ${to}`, { subtype: "signal", callee: "signal", ...(name ? { name } : {}) });
   }
 
@@ -956,6 +1349,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   /** One call as a step, or null when it is not one. */
   function specOf(call: ts.CallExpression, ctx: Ctx): Spec | null {
     // A condition's label depends on which handlers are registered: never cached.
+    if (ctx.nocache) return classify(call, ctx);
     const cached = specCache.get(call);
     if (cached !== undefined && !(cached && cached.t === "step" && cached.draft.callee === "condition")) return cached;
     const s = classify(call, ctx);
@@ -1034,6 +1428,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   function memberFallback(call: ts.CallExpression, ctx: Ctx): Spec | null {
     const callee = call.expression;
     if (!ts.isPropertyAccessExpression(callee)) return null;
+    // A guess by name is only made in code that is tied to Temporal: `handle.result()` in client code is not a workflow's wait.
+    if (!ctx.wf.honest) return null;
     const m = callee.name.text;
     const owner = chainOf(callee.expression, ctx.scope);
     if (owner && (owner.root.t === "ext" && owner.segs.length === 1 && owner.root.module === null && /^[A-Z]/.test(owner.segs[0]!.name))) return null; // a global class: AbortSignal.x
@@ -1066,7 +1462,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         k.node.sites = [...(k.node.sites ?? []), ...d.node.sites];
       }
       if (k.t === "branch" && d.t === "branch") k.arms.forEach((a, j) => { if (d.arms[j]) absorbSites(a.seq, d.arms[j]!.seq); });
-      if ((k.t === "group" || k.t === "try") && (d.t === "group" || d.t === "try")) absorbSites(k.body, d.body);
+      if ((k.t === "group" || k.t === "try" || k.t === "frame") && (d.t === "group" || d.t === "try" || d.t === "frame")) absorbSites(k.body, d.body);
       if (k.t === "fork" && d.t === "fork") k.arms.forEach((a, j) => { if (d.arms[j]) absorbSites(a, d.arms[j]!); });
     });
   }
@@ -1185,17 +1581,53 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   }
 
   // ── Expressions: steps in evaluation order ──
-  function walkExpr(e: ts.Expression | undefined, anchor: ts.Node, ctx: Ctx): Item[] {
+  /** `how`: the value is awaited (true) or returned (`ret`), so a call that cannot be followed may hide steps. */
+  function walkExpr(e: ts.Expression | undefined, anchor: ts.Node, ctx: Ctx, how: boolean | "ret" = false): Item[] {
     if (!e) return [];
     // `await done` on a Trigger is a wait.
     const awaited = ts.isAwaitExpression(skipParens(e));
+    if (awaited) how = true;
     e = unwrapExpr(e);
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return [];
-    if (awaited && ts.isIdentifier(e)) { const t = triggerWait(e, anchor, ctx); if (t) return [t]; }
+    if (awaited && ts.isIdentifier(e)) {
+      const t = triggerWait(e, anchor, ctx); if (t) return [t];
+      // `await work`: a promise started earlier is joined here.
+      const p = takePending(e.text, ctx); if (p) return p;
+      // `await timer` on an instance of a class: what it waits for is inside the class.
+      const c = chainOf(e, ctx.scope);
+      if (c && c.root.t === "instance" && c.segs.length === 0 && ctx.wf.honest) {
+        return [unknownItem(`Wait for ${words(e.text)}`, `not followed: awaits an instance of ${c.root.decl.name?.text ?? "a class"}`, `the workflow awaits an instance of ${c.root.decl.name?.text ?? "a class"}; what that waits for is inside the class and is not followed`, e, anchor, ctx)];
+      }
+    }
+    // `await CancellationScope.current().cancelRequested`: parked until the run is cancelled.
+    if (awaited && ts.isPropertyAccessExpression(e) && e.name.text === "cancelRequested" && isT(chainOf(e.expression, ctx.scope), "CancellationScope.current")) {
+      return [{ t: "node", node: { kind: "wait", key: "wait", subtype: "cancellation", label: "Wait for cancellation", labelSource: "derived", detail: "until this scope is cancelled", loc: locOf(anchor), callee: "cancelRequested" } }];
+    }
+    // `a && (await b())`, `x ?? (await y())`: the right side runs only some of the time.
+    if (ts.isBinaryExpression(e) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind)) {
+      const left = walkExpr(e.left, anchor, ctx, how);
+      const right = walkExpr(e.right, anchor, ctx, how);
+      if (right.length === 0) return left;
+      const and = e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
+      // The left side's own step folds when it can (`(await condition(..)) && ..`); otherwise a decision on it.
+      const d: Draft = { kind: "decision", key: "decision", subtype: "if", label: questionLabel(e.left, ctx.scope), labelSource: "derived", detail: conditionText(e.left, ctx.scope), loc: locOf(e) };
+      return [...left, makeBranch(d, [
+        { id: "yes", label: "yes", seq: { items: and ? right : [], ends: false }, key: "" },
+        { id: "no", label: "no", seq: { items: and ? [] : right, ends: false }, key: "" },
+      ])];
+    }
+    // `new Tool({ execute: async () => {..} })`: callbacks handed to a constructor.
+    if (ts.isNewExpression(e)) {
+      const out: Item[] = [];
+      // `new Promise((resolve) => setTimeout(resolve, ms))`: the executor runs at once.
+      if (ts.isIdentifier(e.expression) && e.expression.text === "Promise" && e.arguments?.[0]) return callbackSeq(e.arguments[0], ctx)?.items ?? [];
+      for (const a of e.arguments ?? []) { out.push(...walkExpr(a, anchor, ctx)); out.push(...handedOver(a, anchor, ctx)); }
+      return out;
+    }
     if (ts.isConditionalExpression(e)) {
       const c = walkExpr(e.condition, anchor, ctx);
-      const a = walkExpr(e.whenTrue, anchor, ctx);
-      const b = walkExpr(e.whenFalse, anchor, ctx);
+      const a = walkExpr(e.whenTrue, anchor, ctx, how);
+      const b = walkExpr(e.whenFalse, anchor, ctx, how);
       if (a.length === 0 && b.length === 0) return c;
       const d: Draft = { kind: "decision", key: "decision", subtype: "if", label: questionLabel(e.condition, ctx.scope), labelSource: "derived", detail: conditionText(e.condition, ctx.scope), loc: locOf(e) };
       return [...c, makeBranch(d, [
@@ -1203,7 +1635,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         { id: "no", label: "no", seq: { items: b, ends: false }, key: text(e.whenFalse) },
       ])];
     }
-    if (ts.isCallExpression(e)) return walkCall(e, anchor, ctx);
+    if (ts.isCallExpression(e)) return walkCall(e, anchor, ctx, how);
     const out: Item[] = [];
     ts.forEachChild(e, (child) => {
       if (ts.isExpression(child)) out.push(...walkExpr(child, anchor, ctx));
@@ -1211,6 +1643,36 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         ts.forEachChild(child, (cc) => { if (ts.isExpression(cc)) out.push(...walkExpr(cc, anchor, ctx)); });
       }
     });
+    return out;
+  }
+
+  /** Steps started without `await` and held in a variable, lifted out of where they were started. */
+  function takePending(name: string, ctx: Ctx): Item[] | null {
+    for (let c: Scope | undefined = ctx.scope; c; c = c.parent) {
+      const p = c.pending?.get(name);
+      if (!p) continue;
+      c.pending!.delete(name);
+      const at = p.items.map((x) => p.list.indexOf(x));
+      if (at.some((i) => i < 0)) return null;
+      for (const x of p.items) p.list.splice(p.list.indexOf(x), 1);
+      return p.items;
+    }
+    return null;
+  }
+
+  /** Function-valued properties of an object handed to a call (`tool({ execute })`): each is a callback the callee may run. */
+  function handedOver(a: ts.Expression, anchor: ts.Node, ctx: Ctx): Item[] {
+    const u = unwrapExpr(a);
+    if (!ts.isObjectLiteralExpression(u)) return [];
+    const out: Item[] = [];
+    for (const p of u.properties) {
+      if (!p.name || !ts.isIdentifier(p.name)) continue;
+      const f = ts.isMethodDeclaration(p) ? p : ts.isPropertyAssignment(p) ? unwrapExpr(p.initializer) : ts.isShorthandPropertyAssignment(p) ? lookupFn(p.name.text, ctx.scope)?.fn : undefined;
+      if (!f || !(ts.isMethodDeclaration(f) || ts.isArrowFunction(f) || ts.isFunctionExpression(f) || ts.isFunctionDeclaration(f)) || ctx.inline.has(f)) continue;
+      const ref = ts.isShorthandPropertyAssignment(p) ? lookupFn(p.name.text, ctx.scope)! : { fn: f, scope: ctx.scope, name: p.name.text };
+      const body = bodySeq(ref, { ...ctx, inline: new Set([...ctx.inline, f]) }, true);
+      if (body.items.length > 0) out.push({ t: "group", c: { kind: "group", subtype: "callback", label: `When ${words(p.name.text)} is called`, detail: "a callback handed over: runs if and when the callee calls it", loc: locOf(p), fixedLabel: true }, body: { items: body.items, ends: false } });
+    }
     return out;
   }
 
@@ -1239,7 +1701,91 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     return null;
   }
 
-  function walkCall(call: ts.CallExpression, anchor: ts.Node, ctx: Ctx): Item[] {
+  function unknownItem(label: string, detail: string, message: string, call: ts.Node, anchor: ts.Node, ctx: Ctx): Item {
+    const node: Draft = { kind: "unknown", key: "unknown", label, labelSource: "derived", detail: clip(detail, 90), unknown: { code: "opaque-call", message }, loc: locOf(anchor), callee: `opaque:${call.pos}` };
+    return sited({ t: "node", node }, call, ctx);
+  }
+
+  /**
+   * A call the walk cannot follow, when its result is awaited: it may hold steps, and nothing
+   * proves it does not. Drawn as unknown. Built-ins, globals and plain synchronous calls are not.
+   */
+  function opaqueItem(call: ts.CallExpression, chain: Chain | null, anchor: ts.Node, ctx: Ctx, how: boolean | "ret", hasCb: boolean): Item | null {
+    if (!how || !ctx.wf.honest || !chain) return null;
+    const callee = unwrapExpr(call.expression);
+    const r = chain.root;
+    const mname = ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
+    let why: string | null = null;
+    if (r.t === "local") {
+      if (ts.isIdentifier(callee)) { why = `"${callee.text}" is a function passed in or chosen at run time`; if (r.param && !ctx.inHelper) ctx.wf.higherOrder = true; }
+      else if (ts.isElementAccessExpression(callee)) why = `the function is taken from "${clip(text(callee.expression), 30)}" at run time`;
+      else if (mname && !BUILTIN_METHODS.has(mname) && r.param && chain.segs.length === 1 && ctx.inHelper && how === true) why = `"${clip(text(callee), 40)}" is a method of a value passed in`;
+    } else if (r.t === "ext" && r.module !== null && !isTemporalModule(r.module) && how === true && !hasCb) why = `it is imported from "${r.module}", which the analyser does not read`;
+    else if (r.t === "unresolved") why = `the import "${r.spec}" could not be resolved`;
+    else if (r.t === "instance" || r.t === "class") why = hasCb || (mname && BUILTIN_METHODS.has(mname)) ? null : `"${clip(text(callee), 40)}" is a class member that could not be followed`;
+    else if (r.t === "fn" && chain.segs.length > 0 && how === true && !(mname && BUILTIN_METHODS.has(mname))) why = `it is called on what "${r.ref.name}" returns, which could not be followed`;
+    if (!why) return null;
+    const name = mname ?? (ts.isIdentifier(callee) ? callee.text : "call");
+    const adapters = r.t === "ext" ? " Name it or ignore it with an adapter rule (docs/adapters.md)." : "";
+    return unknownItem(cap(words(name)), `not followed: ${why}`, `this call is awaited and may run steps, but ${why}.${adapters}`, call, anchor, ctx);
+  }
+
+  /** A guarded part and what runs when it fails: an arm on a single step, a try region with a lane otherwise. */
+  function errorPath(body: Seq, c: Seq, onStop: boolean, tryLoc: Loc, catchLoc: Loc, catchText: string, tail: Seq): Item[] {
+    const single = body.items.length === 1 && body.items[0]!.t === "node" && !onStop;
+    if (single) {
+      return [makeBranch((body.items[0] as { node: Draft }).node, [
+        { id: "ok", label: "ok", seq: tail, key: "" },
+        { id: "error", label: "on error", seq: c, key: catchText },
+      ])];
+    }
+    if (body.items.length === 0) {
+      // Nothing the analyser can see is guarded, but the catch still runs only on failure.
+      const d: Draft = { kind: "decision", key: "decision", subtype: "try", label: onStop ? "Cancelled?" : "Failed?", labelSource: "derived", detail: "the guarded code holds no step the analyser can see", loc: tryLoc };
+      return [makeBranch(d, [
+        { id: "ok", label: "no", seq: tail, key: "" },
+        { id: "error", label: onStop ? "if cancelled" : "on error", seq: c, key: catchText },
+      ])];
+    }
+    return [{
+      t: "try",
+      c: { kind: "try", label: onStop ? "Undone if cancelled" : "Compensated on failure", detail: "the steps the catch block guards", loc: tryLoc },
+      body: { ...tail, items: [...body.items, ...tail.items] },
+      lane: {
+        c: { kind: "compensation", subtype: onStop ? "on-cancel" : "on-error", label: onStop ? "If the run is cancelled" : "If a step fails", detail: onStop ? "compensation, runs even when cancelled" : "the catch block", loc: catchLoc },
+        body: c,
+      },
+    }];
+  }
+
+  const CLIENT_START = new Set(["start", "execute", "signalWithStart", "executeUpdateWithStart", "startUpdateWithStart"]);
+  /** Steps pushed into a list without `await` (`pending.push(executeChild(..))`), by the list's binding. */
+  const pushed = new Map<Binding, Item[]>();
+  function innermostLoop(items: Item[], target: Item): Extract<Item, { t: "group" }> | null {
+    const within = (q: Seq): Extract<Item, { t: "group" }> | null | true => {
+      for (const it of q.items) {
+        if (it === target) return true;
+        const subs: Seq[] = it.t === "branch" ? it.arms.map((a) => a.seq) : it.t === "fork" ? it.arms : it.t === "group" || it.t === "frame" ? [it.body] : it.t === "try" ? [it.body, it.lane.body] : [];
+        for (const sub of subs) {
+          const r = within(sub);
+          if (r === true) return it.t === "group" && it.c.kind === "loop" ? it : true;
+          if (r) return r;
+        }
+      }
+      return null;
+    };
+    const r = within({ items, ends: false });
+    return r === true ? null : r;
+  }
+  function asParallel(it: Extract<Item, { t: "group" }>, race: boolean): void {
+    if (it.c.kind !== "loop") return;
+    it.c.kind = race ? "race" : "parallel";
+    it.c.subtype = "each";
+    it.c.label = `${it.c.label}, ${race ? "first to finish" : "in parallel"}`;
+    delete it.infinite;
+  }
+
+  function walkCall(call: ts.CallExpression, anchor: ts.Node, ctx: Ctx, how: boolean | "ret" = false): Item[] {
     const callee = call.expression;
     const chain = chainOf(callee, ctx.scope);
 
@@ -1255,13 +1801,55 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const spec = specOf(call, ctx);
     if (spec?.t === "quiet") return [];
 
+    // Closures put aside in a list: drawn where the list is run. Until that is found, an unknown says so.
+    if (recordDeferred(call, ctx)) {
+      const b = lookup((unwrapExpr((callee as ts.PropertyAccessExpression).expression) as ts.Identifier).text, ctx.scope)!;
+      const list = deferredOf(b);
+      const fresh = list.filter((d) => !d.used && d.note === undefined && fnHasStep({ fn: d.fn, scope: d.scope, name: "" }, ctx));
+      if (fresh.length === 0 || list.some((d) => d.note)) { for (const d of fresh) d.note = null; return []; }
+      const it = unknownItem("Steps kept for later", `closures added to ${text((callee as ts.PropertyAccessExpression).expression)}: where they run was not found`, "steps are put in a list of closures and run from it later; the analyser did not find where", call, anchor, ctx);
+      for (const d of fresh) d.note = (it as { node: Draft }).node;
+      return [it];
+    }
+    if (chain?.root.t === "deferred") {
+      const seg = chain.segs[0]?.name ?? null;
+      const picked = chain.root.list.filter((d) => d.prop === seg);
+      const out: Item[] = [];
+      for (const d of picked.length > 0 ? picked : chain.root.list) {
+        d.used = true;
+        for (const x of chain.root.list) if (x.note) x.note.dead = true;
+        if (ctx.inline.has(d.fn)) continue;
+        out.push(...bodySeq({ fn: d.fn, scope: d.scope, name: "" }, { ...ctx, inline: new Set([...ctx.inline, d.fn]) }, true).items);
+      }
+      return out;
+    }
+
     // Promise.all / allSettled / race / any
     const promise = chain && chain.root.t === "ext" && chain.root.module === null && /^Promise\.(all|allSettled|race|any)$/.test(pathOf(chain).join(".")) ? pathOf(chain)[1]! : null;
     if (promise && call.arguments[0]) {
       let arg = unwrapExpr(call.arguments[0]);
       const race = promise === "race" || promise === "any";
-      // `const workers = Array.from(..); await Promise.all(workers)`: read through the name.
-      if (ts.isIdentifier(arg)) { const c = lookupConst(arg.text, ctx.scope); if (c) arg = unwrapExpr(c); }
+      if (ts.isIdentifier(arg)) {
+        // `const pending = xs.map(async ..); await Promise.all(pending)`: the loop drawn where it started is this parallel region.
+        const started = takePending(arg.text, ctx);
+        if (started) { for (const it of started) if (it.t === "group") asParallel(it, race); return started; }
+        // `pending.push(step())` in a loop, joined here: that loop runs its steps side by side.
+        const b = lookup(arg.text, ctx.scope);
+        const steps = b ? pushed.get(b) : undefined;
+        if (steps && steps.length > 0 && ctx.prior) {
+          const loose: Item[] = [];
+          for (const x of steps) {
+            const loop = innermostLoop(ctx.prior, x);
+            if (loop) asParallel(loop, race);
+            else if (ctx.prior.includes(x)) { ctx.prior.splice(ctx.prior.indexOf(x), 1); loose.push(x); }
+          }
+          pushed.delete(b!);
+          if (loose.length > 1) return [{ t: "fork", c: { kind: race ? "race" : "parallel", label: race ? "First to finish" : "In parallel", detail: `${loose.length} branches`, loc: locOf(anchor) }, arms: loose.map((x) => ({ items: [x], ends: false })) }];
+          return loose;
+        }
+        // `const workers = Array.from(..); await Promise.all(workers)`: read through the name.
+        const c = lookupConst(arg.text, ctx.scope); if (c) arg = unwrapExpr(c);
+      }
       // A worker pool: `Array.from({ length: N }, worker)`, N copies of one function
       // draining a shared queue. One parallel region around the worker's steps.
       if (ts.isCallExpression(arg) && text(arg.expression) === "Array.from" && arg.arguments[1]) {
@@ -1276,8 +1864,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       }
       if (ts.isArrayLiteralExpression(arg)) {
         const arms = arg.elements.map((el) => {
-          const t = ts.isIdentifier(unwrapExpr(el)) ? triggerWait(unwrapExpr(el) as ts.Identifier, anchor, ctx) : null;
-          return { items: t ? [t] : walkExpr(el, anchor, ctx), ends: false } as Seq;
+          const id = ts.isIdentifier(unwrapExpr(el)) ? unwrapExpr(el) as ts.Identifier : null;
+          const t = id ? triggerWait(id, anchor, ctx) : null;
+          // A promise started earlier and held in a variable is this branch.
+          const started = id && !t ? takePending(id.text, ctx) : null;
+          return { items: t ? [t] : started ?? walkExpr(el, anchor, ctx, true), ends: false } as Seq;
         }).filter((s) => s.items.length > 0);
         if (arms.length <= 1) return arms[0]?.items ?? [];
         return [{ t: "fork", c: { kind: race ? "race" : "parallel", label: race ? "First to finish" : "In parallel", detail: `${arms.length} branches`, loc: locOf(anchor) }, arms }];
@@ -1289,7 +1880,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const coll = nameOf(arg.expression.expression, ctx.scope);
         // A map whose whole body is one child-result wait is one node.
         if (body.items.length === 1 && body.items[0]!.t === "node" && body.items[0]!.node.callee === "result") {
-          const n = body.items[0]!.node;
+          const n = (body.items[0] as { node: Draft }).node;
           return [{ t: "node", node: { ...n, label: race ? "Wait for first child" : "Wait for every child", detail: `all of ${coll}`, loc: locOf(anchor) } }];
         }
         const param = ts.isIdentifier(fn) ? lookupFn(fn.text, ctx.scope)?.fn.parameters[0] : (fn as ts.ArrowFunction).parameters?.[0];
@@ -1321,7 +1912,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (ts.isPropertyAccessExpression(callee) && ["forEach", "map", "flatMap", "filter"].includes(callee.name.text) && call.arguments[0] && spec === null) {
       const fn = unwrapExpr(call.arguments[0]);
       if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
-        const body = bodySeq({ fn, scope: ctx.scope, name: "" }, ctx, true);
+        const list = listOf(callee.expression, ctx.scope);
+        const body = bodySeq({ fn, scope: ctx.scope, name: "" }, ctx, true, list.length > 0 ? { args: [], scope: ctx.scope, first: list } : undefined);
         if (body.items.length > 0) {
           const param = fn.parameters[0];
           const pn = param && ts.isIdentifier(param.name) ? words(param.name.text) : "item";
@@ -1334,6 +1926,31 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (spec?.t === "each") {
       const body = callbackSeq(spec.body, ctx) ?? { items: [], ends: false };
       return [{ t: "group", c: { ...spec.region, loc: locOf(anchor) }, body: { items: body.items, ends: false } }];
+    }
+
+    const helper = chain && chain.root.t === "fn" && chain.segs.length === 0 ? chain.root.ref : undefined;
+    const mname = ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
+
+    // A helper: inline its steps. Its parameters stand for this call's arguments, so a
+    // callback or an activity handed in is followed where the helper calls it.
+    if (helper && !(helper.outer ?? ctx.inline).has(helper.fn) && spec === null && ctx.depth < maxDepth) {
+      inlined.add(helper.fn);
+      const out: Item[] = [];
+      const pend = new Map<number, { list: Item[]; items: Item[] }>();
+      call.arguments.forEach((a, i) => {
+        const got = walkExpr(a, anchor, ctx);
+        out.push(...got);
+        if (got.length > 0 && !ts.isAwaitExpression(skipParens(a))) pend.set(i, { list: out, items: got });
+      });
+      const via = [...ctx.via, { file: fileOf(call), pos: call.getStart(), end: call.getEnd(), fnPos: helper.fn.getStart() }];
+      // A callback runs in the context it was written in: calling the wrapper again from inside it is not recursion.
+      const inner = bodySeq(helper, { ...ctx, inline: new Set([...(helper.outer ?? ctx.inline), helper.fn]), via, depth: helper.outer ? ctx.depth : ctx.depth + 1, inCatch: false }, true, { args: call.arguments, scope: ctx.scope, pend, inline: ctx.inline });
+      // Several steps from one helper are one named group where it was called, so two
+      // calls of it (reserve, restore) read as two things. The name is the helper's; a
+      // comment at the call site replaces it (walkStmt). One step needs no frame.
+      if (flat(inner.items).length > 1 && helper.name) out.push({ t: "group", c: { kind: "group", label: cap(words(helper.name)), detail: "", loc: locOf(anchor) }, body: { items: inner.items, ends: false } });
+      else out.push(...inner.items);
+      return out;
     }
 
     // Arguments first (evaluation order), then the call itself.
@@ -1358,24 +1975,10 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       return argItems;
     }
 
-    // A helper: inline its steps.
-    const helper = chain && chain.root.t === "fn" && chain.segs.length === 0 ? chain.root.ref : undefined;
     if (helper && !ctx.inline.has(helper.fn)) {
-      if (ctx.depth >= maxDepth) {
-        if (!fnHasStep(helper, ctx)) return argItems;
-        const node: Draft = { kind: "unknown", key: "unknown", label: cap(words(helper.name)), labelSource: "derived", detail: `helper calls nested deeper than ${maxDepth}`, unknown: { code: "depth-limit", message: `helper calls are followed ${maxDepth} levels deep; this one is deeper` }, loc: locOf(anchor), callee: `helper:${helper.name}` };
-        return [...argItems, sited({ t: "node", node }, call, ctx)];
-      }
-      inlined.add(helper.fn);
-      const via = [...ctx.via, { file: fileOf(call), pos: call.getStart(), end: call.getEnd(), fnPos: helper.fn.getStart() }];
-      const inner = bodySeq(helper, { ...ctx, inline: new Set([...ctx.inline, helper.fn]), via, depth: ctx.depth + 1, inCatch: false }, true);
-      // Several steps from one helper are one named group where it was called, so two
-      // calls of it (reserve, restore) read as two things. The name is the helper's; a
-      // comment at the call site replaces it (walkStmt). One step needs no frame.
-      if (inner.items.length > 1) {
-        return [...argItems, { t: "group", c: { kind: "group", label: cap(words(helper.name)), detail: "", loc: locOf(anchor) }, body: { items: inner.items, ends: false } }];
-      }
-      return [...argItems, ...inner.items];
+      if (!fnHasStep(helper, ctx)) return argItems;
+      const node: Draft = { kind: "unknown", key: "unknown", label: cap(words(helper.name)), labelSource: "derived", detail: `helper calls nested deeper than ${maxDepth}`, unknown: { code: "depth-limit", message: `helper calls are followed ${maxDepth} levels deep; this one is deeper` }, loc: locOf(anchor), callee: `helper:${helper.name}` };
+      return [...argItems, sited({ t: "node", node }, call, ctx)];
     }
     // Recursion: the helper (or the workflow) calling itself. Its steps are already drawn
     // once; the call is a marker, never expanded.
@@ -1395,14 +1998,51 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const iife = unwrapExpr(callee);
     if (ts.isArrowFunction(iife) || ts.isFunctionExpression(iife)) return [...argItems, ...bodySeq({ fn: iife, scope: ctx.scope, name: "" }, ctx, true).items];
 
+    // `client.workflow.start(orderWorkflow, ..)`: client code that starts a workflow by reference. Not a call of it.
+    const arg0 = call.arguments[0] ? unwrapExpr(call.arguments[0]) : undefined;
+    if (mname && CLIENT_START.has(mname) && arg0 && ts.isIdentifier(arg0)) {
+      const f = lookupFn(arg0.text, ctx.scope);
+      if (f && f.scope === f.scope.file.scope && [...f.scope.file.exports.values()].some((x) => "local" in x && x.local === f.name)) return argItems;
+    }
+
+    // `pending.push(step())`: started, joined later (see Promise.all above).
+    if (mname === "push" && argItems.length > 0 && ts.isIdentifier(unwrapExpr((callee as ts.PropertyAccessExpression).expression)) && !call.arguments.some((a) => ts.isAwaitExpression(skipParens(a)))) {
+      const b = lookup((unwrapExpr((callee as ts.PropertyAccessExpression).expression) as ts.Identifier).text, ctx.scope);
+      if (b) pushed.set(b, [...(pushed.get(b) ?? []), ...argItems]);
+      return argItems;
+    }
+
+    // `step().catch(async () => cleanup())`: the callback runs only on failure. `.finally(cb)`: always.
+    if ((mname === "catch" || mname === "finally") && call.arguments[0]) {
+      const base = walkExpr((callee as ts.PropertyAccessExpression).expression, anchor, ctx, true);
+      const cb = callbackSeq(call.arguments[0], ctx);
+      if (!cb || cb.items.length === 0) return base;
+      if (mname === "finally") return [...base, finallyGroup(cb.items, locOf(call.arguments[0]))];
+      const none: Seq = { items: [], ends: false };
+      return errorPath({ items: base, ends: false }, cb, false, locOf(anchor), locOf(call.arguments[0]), text(call.arguments[0]), none);
+    }
+
     // Anything else: the callee chain may hold a step (`x.then(..)`), callbacks run.
-    const calleeItems = ts.isPropertyAccessExpression(callee) ? walkExpr(callee.expression, anchor, ctx) : [];
+    const calleeItems = ts.isPropertyAccessExpression(callee) ? walkExpr(callee.expression, anchor, ctx, mname === "then" ? true : false) : [];
     const cbItems: Item[] = [];
     for (const a of call.arguments) {
       const cb = callbackSeq(a, ctx);
       if (cb) cbItems.push(...cb.items);
+      cbItems.push(...handedOver(a, anchor, ctx));
     }
-    return [...calleeItems, ...argItems, ...cbItems];
+    const lost = opaqueItem(call, chain, anchor, ctx, how, cbItems.length > 0);
+    // A callback handed to something the analyser cannot see into: its steps are drawn, inside a frame that names the wrapper.
+    const outside = !!chain && ((chain.root.t === "ext" && chain.root.module !== null && !isTemporalModule(chain.root.module)) || chain.root.t === "unresolved" || chain.root.t === "instance" || (chain.root.t === "local" && (ts.isIdentifier(unwrapExpr(callee)) || (!!mname && !BUILTIN_METHODS.has(mname)))));
+    if (cbItems.length > 0 && outside && ctx.wf.honest && !(cbItems.length === 1 && cbItems[0]!.t === "group" && cbItems[0]!.c.subtype === "callback")) {
+      const name = mname ?? (ts.isIdentifier(unwrapExpr(callee)) ? (unwrapExpr(callee) as ts.Identifier).text : "wrapper");
+      const frame: Item = { t: "group", c: { kind: "group", subtype: "callback", label: cap(words(name)), detail: `a callback passed to ${clip(text(callee), 40)}, which the analyser cannot see into`, loc: locOf(anchor) }, body: { items: cbItems, ends: false } };
+      return [...calleeItems, ...argItems, frame, ...(lost ? [lost] : [])];
+    }
+    return [...calleeItems, ...argItems, ...cbItems, ...(lost ? [lost] : [])];
+  }
+
+  function finallyGroup(items: Item[], loc: Loc): Item {
+    return { t: "group", c: { kind: "group", subtype: "finally", label: "Always, also on failure", detail: "a finally block: runs whether the steps before it succeed or fail", loc, fixedLabel: true }, body: { items, ends: false } };
   }
 
   /** Does a helper hold a step anywhere below it? Used only at the depth limit. */
@@ -1418,22 +2058,39 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     return found;
   }
 
-  function bodySeq(ref: FnRef, ctx: Ctx, helper: boolean): Seq {
+  function bodySeq(ref: FnRef, ctx: Ctx, helper: boolean, call?: CallSite): Seq {
     const fn = ref.fn;
     const scope = newScope(ref.scope);
-    for (const p of fn.parameters) bindLocal(p.name, scope);
-    const c: Ctx = { ...ctx, scope, inHelper: helper || ctx.inHelper };
+    if (ref.cls) scope.cls = { decl: ref.cls, scope: ref.scope };
+    const bound = bindParams(fn, scope, call);
+    const c: Ctx = { ...ctx, scope, inHelper: helper || ctx.inHelper, inSwitch: false, ...(bound ? { nocache: true } : {}) };
     if (!fn.body) return { items: [], ends: false };
     if (ts.isBlock(fn.body)) {
       const s = walkBlock(fn.body.statements, c);
-      // A helper's return ends the helper, not the run.
-      return helper ? { items: s.items, ends: s.endsBy === "throw" } : s;
+      if (!helper) return s;
+      // A helper's return ends the helper, not the run: a `return` inside it leaves the frame.
+      const items = trimSoft(s.items, "fn");
+      return { items: leaves(items, "fn") ? [{ t: "frame", body: { items, ends: false } }] : items, ends: s.endsBy === "throw" };
     }
-    return { items: walkExpr(fn.body as ts.Expression, fn.body, c), ends: false };
+    return { items: walkExpr(fn.body as ts.Expression, fn.body, c, "ret"), ends: false };
   }
-  function bindLocal(name: ts.BindingName, scope: Scope): void {
-    if (ts.isIdentifier(name)) { scope.b.set(name.text, { k: "local" }); return; }
-    for (const el of name.elements) if (ts.isBindingElement(el)) bindLocal(el.name, scope);
+  /** A decision at the end of a function (or switch case) whose arms hold nothing and only leave it decides nothing. */
+  function trimSoft(items: Item[], soft: "fn" | "switch"): Item[] {
+    const empty = (it: Item) => it.t === "branch" && it.node.kind === "decision" && it.arms.every((a) => a.seq.items.length === 0 && (!a.seq.ends || a.seq.soft === soft));
+    while (items.length > 0 && empty(items[items.length - 1]!)) items.pop();
+    return items;
+  }
+  /** Does any path in these items leave the enclosing function (or switch) early? */
+  function leaves(items: Item[], soft: "fn" | "switch"): boolean {
+    const inSeq = (q: Seq): boolean => q.soft === soft || leaves(q.items, soft);
+    return items.some((it) => it.t === "branch" ? !(soft === "switch" && it.sw) && it.arms.some((a) => inSeq(a.seq))
+      : it.t === "fork" ? it.arms.some(inSeq) : it.t === "group" ? inSeq(it.body) : it.t === "try" ? inSeq(it.body) || inSeq(it.lane.body) : false);
+  }
+  /** The steps of an inlined body, looking through its frame. */
+  const flat = (items: Item[]): Item[] => items.length === 1 && items[0]!.t === "frame" ? items[0]!.body.items : items;
+  function bindLocal(name: ts.BindingName, scope: Scope, param = false): void {
+    if (ts.isIdentifier(name)) { scope.b.set(name.text, param ? { k: "local", param: true } : { k: "local" }); return; }
+    for (const el of name.elements) if (ts.isBindingElement(el)) bindLocal(el.name, scope, param);
   }
 
   // ── Statements ──
@@ -1451,16 +2108,17 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         continue;
       }
 
-      const r = walkStmt(st, ctx, items);
+      const r = walkStmt(st, ctx.prior === items ? ctx : { ...ctx, prior: items }, items);
       if (r.ends) return { items: trimSkips(items), ends: true, endsBy: r.endsBy };
     }
     return { items: trimSkips(items), ends: false };
   }
 
   /** A `continue`/`break` guard with no step after it in its block decides nothing. */
-  function trimSkips(items: Item[]): Item[] {
+  function trimSkips(items: Item[], breaks = false): Item[] {
+    // A `break` is kept unless the loop has another way out: it may be the only exit (`while (true) { .. if (done) break; }`).
     const skipOnly = (it: Item) => it.t === "branch" && it.node.kind === "decision"
-      && it.arms.every((a) => a.seq.items.every((x) => x.t === "node" && x.node.kind === "end" && (x.node.label === "Skip" || x.node.label === "Exit loop")));
+      && it.arms.every((a) => !a.seq.soft && a.seq.items.every((x) => x.t === "node" && x.node.kind === "end" && (x.node.label === "Skip" || (breaks && x.node.label === "Exit loop"))));
     while (items.length > 0 && skipOnly(items[items.length - 1]!)) items.pop();
     return items;
   }
@@ -1476,7 +2134,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const l = commentLabel(st);
         const x = xs[0]!;
         if (l) {
-          if (x.t === "node" && !x.node.explicit && !x.node.noComment && x.node.kind !== "end") { x.node.label = l; x.node.labelSource = "comment"; }
+          if (x.t === "node" && !x.node.explicit && !x.node.noComment && x.node.kind !== "end" && x.node.kind !== "unknown") {
+            // A timer named by a comment keeps its duration on line two.
+            if (x.node.kind === "timer" && /^Wait /.test(x.node.label)) x.node.detail = `${x.node.detail} · ${x.node.label.replace(/^Wait /, "")}`;
+            x.node.label = l; x.node.labelSource = "comment";
+          }
           else if (x.t === "branch" && x.node.kind === "decision") { x.node.label = l; x.node.labelSource = "comment"; }
           else if ((x.t === "group" || x.t === "fork") && !x.c.fixedLabel) x.c.label = l;
         }
@@ -1501,7 +2163,24 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const got = walkExpr(d.initializer, st, ctx);
         xs.push(...got);
         const lastNode = got[got.length - 1];
-        if (ts.isIdentifier(d.name) && lastNode && lastNode.t === "node") ctx.scope.bound.set(d.name.text, lastNode.node);
+        if (!ts.isIdentifier(d.name)) continue;
+        if (lastNode && lastNode.t === "node") {
+          ctx.scope.bound.set(d.name.text, lastNode.node);
+          // `const late = !(await condition(..))`: the variable holds the opposite outcome.
+          let neg = false;
+          let x = skipParens(d.initializer);
+          while (ts.isPrefixUnaryExpression(x) && x.operator === ts.SyntaxKind.ExclamationToken) { neg = !neg; x = skipParens(x.operand); }
+          if (neg) (ctx.scope.negated ??= new Set()).add(d.name.text); else ctx.scope.negated?.delete(d.name.text);
+        }
+        // Started, not awaited: a later `await`, `Promise.all` or `Promise.race` on the name is where it joins.
+        if (got.length > 0 && !ts.isAwaitExpression(skipParens(d.initializer)) && ts.isCallExpression(init)) (ctx.scope.pending ??= new Map()).set(d.name.text, { list: items, items: got });
+        // A list of thunks nobody is seen to run.
+        const thunks = deferredOf(ctx.scope.b.get(d.name.text));
+        if (got.length === 0 && thunks.length > 0 && thunks[0]!.note === undefined && fnHasStep({ fn: thunks[0]!.fn, scope: thunks[0]!.scope, name: "" }, ctx)) {
+          const it = unknownItem("Steps kept for later", `closures held in ${d.name.text}: where they run was not found`, "steps are wrapped in closures and run later; the analyser did not find where", d, st, ctx);
+          thunks[0]!.note = (it as { node: Draft }).node;
+          xs.push(it);
+        }
       }
       push(xs);
       return { ends: false };
@@ -1520,7 +2199,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     }
 
     if (ts.isReturnStatement(st)) {
-      const got = walkExpr(st.expression, st, ctx);
+      const got = walkExpr(st.expression, st, ctx, "ret");
       push(got);
       return { ends: true, endsBy: "return" };
     }
@@ -1559,8 +2238,16 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const inner = newScope(ctx.scope);
       const bodyStmts = stmtsOf(st.statement);
       if ((ts.isForOfStatement(st) || ts.isForInStatement(st)) && ts.isVariableDeclarationList(st.initializer)) for (const d of st.initializer.declarations) bindLocal(d.name, inner);
+      // `for (const undo of compensations) await undo()`: the loop variable is one of the closures put in that list.
+      if (ts.isForOfStatement(st) && ts.isVariableDeclarationList(st.initializer)) {
+        const list = listOf(st.expression, ctx.scope);
+        const v = st.initializer.declarations[0]?.name;
+        if (list.length > 0 && v && ts.isIdentifier(v)) inner.b.set(v.text, { k: "deferred", list });
+      }
       const pre = ts.isForOfStatement(st) || ts.isForInStatement(st) ? walkExpr(st.expression, st, ctx) : ts.isWhileStatement(st) || ts.isDoStatement(st) ? walkExpr(st.expression, st, ctx) : [];
-      const body = walkBlock(bodyStmts, { ...ctx, scope: inner });
+      const body = walkBlock(bodyStmts, { ...ctx, scope: inner, inSwitch: false });
+      const endless = ts.isForStatement(st) ? !st.condition : !ts.isForOfStatement(st) && !ts.isForInStatement(st) && st.expression.kind === ts.SyntaxKind.TrueKeyword;
+      if (!endless) trimSkips(body.items, true);
       if (body.items.length === 0) { push(pre); return { ends: false }; }
       let label = "Repeat";
       let detail = "";
@@ -1595,6 +2282,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         label = infinite ? "Repeat" : `While ${clip(question(cond, ctx.scope), 32)}`;
         detail = infinite ? "until it exits" : clip(text(cond), 60);
       }
+      // A body that ends in `break` runs once and goes on.
+      if (body.ends && body.endsBy === "break") infinite = false;
       push([...pre, { t: "group", c: { kind: "loop", subtype, label, detail, loc: locOf(st) }, body: { items: body.items, ends: false }, infinite }]);
       return { ends: false };
     }
@@ -1606,30 +2295,12 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const onStop = !!st.catchClause && catchesOnlyCancellation(st.catchClause);
       const c = walkBlock(st.catchClause?.block.statements ?? [], { ...ctx, scope: catchScope, inCatch: onStop });
       const f = st.finallyBlock ? walkBlock(st.finallyBlock.statements, { ...ctx, scope: newScope(ctx.scope), inCatch: false }) : { items: [], ends: false };
-      if (c.items.length > 0) {
-        const catchText = st.catchClause ? text(st.catchClause) : "";
-        const single = t.items.length === 1 && t.items[0]!.t === "node" && !onStop;
-        if (single) {
-          const n = (t.items[0] as { node: Draft }).node;
-          items.push(makeBranch(n, [
-            { id: "ok", label: "ok", seq: { items: [], ends: false }, key: "" },
-            { id: "error", label: "on error", seq: c, key: catchText },
-          ]));
-        } else if (t.items.length === 0) {
-          items.push(...c.items);
-        } else {
-          items.push({
-            t: "try",
-            c: { kind: "try", label: onStop ? "Undone if cancelled" : "Compensated on failure", detail: "the steps the catch block guards", loc: locOf(st.tryBlock) },
-            body: { items: t.items, ends: false },
-            lane: {
-              c: { kind: "compensation", subtype: onStop ? "on-cancel" : "on-error", label: onStop ? "If the run is cancelled" : "If a step fails", detail: onStop ? "compensation, runs even when cancelled" : "the catch block", loc: locOf(st.catchClause!) },
-              body: c,
-            },
-          });
-        }
-      } else items.push(...t.items);
-      items.push(...f.items);
+      // What the guarded steps do when they are done: go on, or leave (`break`, `return`).
+      const tail: Seq = t.ends && t.endsBy !== "throw" && c.items.length > 0 ? armSeq({ items: [], ends: true, endsBy: t.endsBy }, locOf(st.tryBlock), ctx) : { items: [], ends: false };
+      if (c.items.length > 0) items.push(...errorPath({ items: t.items, ends: false }, c, onStop, locOf(st.tryBlock), locOf(st.catchClause!), st.catchClause ? text(st.catchClause) : "", tail));
+      else items.push(...t.items);
+      // A finally block runs on every way out, failure included: framed so that is said.
+      if (f.items.length > 0) items.push(finallyGroup(f.items, locOf(st.finallyBlock!)));
       return t.ends && !c.items.length ? { ends: true, endsBy: t.endsBy } : { ends: false };
     }
 
@@ -1657,7 +2328,6 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (s.items.length > 0) return true;
     if (!s.ends) return false;
     if (s.endsBy === "throw") return false;
-    if (ctx.inHelper && s.endsBy === "return") return false;
     return true;
   }
 
@@ -1668,6 +2338,9 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   }
 
   function armSeq(s: Seq, loc: Loc, ctx: Ctx, throwsShow = false): Seq {
+    // Leaving an inlined function or a switch is not an end: the flow goes on after it.
+    const soft = !s.ends ? undefined : s.endsBy === "return" && ctx.inHelper ? "fn" as const : s.endsBy === "break" && ctx.inSwitch ? "switch" as const : undefined;
+    if (soft) return { ...s, soft };
     if (s.items.length === 0 && s.ends && (armMatters(s, ctx) || (throwsShow && s.endsBy === "throw"))) return { items: [endNode(s.endsBy, loc)], ends: s.endsBy !== "break" && s.endsBy !== "continue", endsBy: s.endsBy };
     // An arm with steps that then leaves says how: End, Fail, Exit loop.
     const last = s.items[s.items.length - 1];
@@ -1705,7 +2378,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       ])];
     }
 
-    if (hasStep(cond, ctx)) pre.push(...walkExpr(cond, st, ctx));
+    // The condition's own steps run first, a helper awaited in it included.
+    pre.push(...walkExpr(cond, st, ctx));
 
     const thenSeq = walkBlock(stmtsOf(st.thenStatement), childCtx(ctx));
     const elseSeq = st.elseStatement ? walkBlock(stmtsOf(st.elseStatement), childCtx(ctx)) : { items: [], ends: false };
@@ -1715,6 +2389,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     while (ts.isPrefixUnaryExpression(probe) && probe.operator === ts.SyntaxKind.ExclamationToken) { neg = !neg; probe = unwrapExpr(probe.operand); }
     let via: string | null = null;
     if (ts.isPropertyAccessExpression(probe) && ts.isIdentifier(unwrapExpr(probe.expression))) { via = probe.name.text; probe = unwrapExpr(probe.expression); }
+    if (ts.isIdentifier(probe) && lookupNegated(probe.text, ctx.scope)) neg = !neg;
     const bound = ts.isIdentifier(probe) ? lookupBound(probe.text, ctx.scope) : pre.length > 0 && pre[pre.length - 1]!.t === "node" ? (pre[pre.length - 1] as { node: Draft }).node : undefined;
     const last = pre.length > 0 ? pre[pre.length - 1] : prior[prior.length - 1];
     const folds = !!bound && canFold(bound, via) && !!last && last.t === "node" && last.node === bound && !bound.branches?.length;
@@ -1845,12 +2520,19 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const dl = fromIfs ? discLabel(disc, ctx) : null;
     const node: Draft = dl ? { ...d, label: dl.label, labelSource: dl.source } : d;
     const arms: Arm[] = cases.map((c, k) => {
-      const s = walkBlock(c.stmts, childCtx(ctx));
-      return { id: `case${k}`, label: c.label, seq: armSeq(s, node.loc, ctx), key: c.stmts.map((x) => text(x)).join("\n") };
+      const cctx = fromIfs ? childCtx(ctx) : { ...childCtx(ctx), inSwitch: true };
+      const s = walkBlock(c.stmts, cctx);
+      if (!fromIfs) trimSoft(s.items, "switch");
+      // A case that ends in its own `break` simply ends; one that returns or throws leaves more than the switch.
+      const q = !fromIfs && s.ends && s.endsBy === "break" ? { items: s.items, ends: false } : s;
+      return { id: `case${k}`, label: c.label, seq: armSeq(q, node.loc, cctx), key: c.stmts.map((x) => text(x)).join("\n") };
     });
     if (fromIfs && !cases.some((c) => /^(else|default)$/.test(c.label))) arms.push({ id: "else", label: "else", seq: { items: [], ends: false }, key: "" });
     if (arms.every((a) => !armMatters(a.seq, ctx))) return [];
-    return [makeBranch(node, arms)];
+    const it = makeBranch(node, arms);
+    if (!fromIfs && it.t === "branch") it.sw = true;
+    // A switch arm that returns from a helper leaves the helper; `leaves` sees it through the branch.
+    return [it];
   }
 
   /** A branch, after merging arms that say the same thing. */
@@ -1918,13 +2600,16 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const seen = new Set<string>();
     const connect = (from: Port[], to: Port[], kind: Edge["kind"] = "flow") => {
       for (const f of from) for (const t of to) {
+        if (f.node.startsWith(LANE)) { lanes[Number(f.node.slice(LANE.length))]!.after.push(t); continue; }
         const id = `${f.node}->${t.node}${f.arm ? `:${f.arm}` : ""}`;
         if (seen.has(id)) continue;
         seen.add(id);
         edges.push({ id, from: f.node, to: t.node, ...(f.arm ? { arm: f.arm } : {}), ...(f.label ? { label: f.label } : {}), kind });
       }
     };
-    const lanes: Array<{ c: RDraft; body: Seq; parent?: string; of: string }> = [];
+    /** `after`: what follows the try, for a catch that carries on instead of rethrowing. */
+    const lanes: Array<{ c: RDraft; body: Seq; parent?: string; of: string; after: Port[] }> = [];
+    const LANE = "\u0000lane";
     /** Where named steps are counted: the workflow, or the handler being laid out. */
     let named = name;
     const childrenOf = (parent?: string): string[] => parent ? regions.find((r) => r.id === parent)!.children : body;
@@ -1954,7 +2639,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       return r;
     }
 
-    interface Box { any: boolean; entries: Port[]; exits: Port[]; breaks: Port[] }
+    /** `returns`: ports that leave the inlined function they are in. `swb`: ports that leave the enclosing switch. */
+    interface Box { any: boolean; entries: Port[]; exits: Port[]; breaks: Port[]; returns: Port[]; swb: Port[] }
 
     function layItem(it: Item, parent?: string): Box {
       if (it.t === "node") {
@@ -1962,14 +2648,26 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const isEnd = it.node.kind === "end";
         const isBreak = isEnd && it.node.label === "Exit loop";
         if (it.node.kind === "continue-as-new") connect([{ node: n.id }], [{ node: startId }], "loop-back");
-        return { any: true, entries: [{ node: n.id }], exits: it.terminal || isEnd ? [] : [{ node: n.id }], breaks: isBreak ? [{ node: n.id }] : [] };
+        return { any: true, entries: [{ node: n.id }], exits: it.terminal || isEnd ? [] : [{ node: n.id }], breaks: isBreak ? [{ node: n.id }] : [], returns: [], swb: [] };
+      }
+      if (it.t === "frame") {
+        const b = laySeq(it.body, parent);
+        return { ...b, exits: [...b.exits, ...b.returns], returns: [] };
       }
       if (it.t === "branch") {
         const n = addNode(it.node, parent);
         n.arms = it.arms.map((a) => ({ id: a.id, label: a.label }));
         const exits: Port[] = [];
         const breaks: Port[] = [];
-        for (const a of it.arms) if (a.seq.items.length === 0 && !a.seq.ends) exits.push({ node: n.id, arm: a.id, label: a.label });
+        const returns: Port[] = [];
+        const swb: Port[] = [];
+        for (const a of it.arms) {
+          if (a.seq.items.length > 0) continue;
+          const port = { node: n.id, arm: a.id, label: a.label };
+          if (!a.seq.ends) exits.push(port);
+          else if (a.seq.soft === "fn") returns.push(port);
+          else if (a.seq.soft === "switch") (it.sw ? exits : swb).push(port);
+        }
         for (const a of it.arms) {
           if (a.seq.items.length === 0) continue;
           const rid = `${n.id}:${a.id}`;
@@ -1979,15 +2677,17 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
           connect([{ node: n.id, arm: a.id, label: a.label }], b.entries);
           exits.push(...b.exits);
           breaks.push(...b.breaks);
+          returns.push(...b.returns);
+          (it.sw ? exits : swb).push(...b.swb);
         }
-        return { any: true, entries: [{ node: n.id }], exits, breaks };
+        return { any: true, entries: [{ node: n.id }], exits, breaks, returns, swb };
       }
       if (it.t === "group") {
         const id = take(`${parent ?? name}/${it.c.kind}`);
         addRegion(it.c, id, parent, true);
         const b = laySeq(it.body, id);
-        if (it.c.kind === "loop") return { any: b.any, entries: b.entries, exits: it.infinite ? b.breaks : [...b.exits, ...b.breaks], breaks: [] };
-        return { any: b.any, entries: b.entries, exits: b.exits, breaks: b.breaks };
+        if (it.c.kind === "loop") return { ...b, exits: it.infinite ? b.breaks : [...b.exits, ...b.breaks], breaks: [] };
+        return b;
       }
       if (it.t === "fork") {
         const id = take(`${parent ?? name}/${it.c.kind}`);
@@ -1995,38 +2695,46 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
         const entries: Port[] = [];
         const exits: Port[] = [];
         const breaks: Port[] = [];
+        const returns: Port[] = [];
+        const swb: Port[] = [];
         it.arms.forEach((a, i) => {
           const rid = `${id}:${i + 1}`;
           addRegion({ kind: "arm", label: `branch ${i + 1}`, detail: "", loc: it.c.loc, of: id }, rid, id, true);
           const b = laySeq(a, rid);
-          entries.push(...b.entries); exits.push(...b.exits); breaks.push(...b.breaks);
+          entries.push(...b.entries); exits.push(...b.exits); breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb);
         });
-        return { any: true, entries, exits, breaks };
+        return { any: true, entries, exits, breaks, returns, swb };
       }
       // try: the guarded steps in place, the compensation as a lane after the flow.
       const id = take(`${parent ?? name}/try`);
       addRegion(it.c, id, parent, true);
       const b = laySeq(it.body, id);
-      lanes.push({ c: it.lane.c, body: it.lane.body, ...(parent ? { parent } : {}), of: id });
-      return b;
+      lanes.push({ c: it.lane.c, body: it.lane.body, ...(parent ? { parent } : {}), of: id, after: [] });
+      // A catch that does not rethrow hands on to whatever follows the try: a stand-in port, wired when the lane is laid.
+      return it.lane.body.ends ? b : { ...b, exits: [...b.exits, { node: `${LANE}${lanes.length - 1}` }] };
     }
 
     function laySeq(s: Seq, parent?: string): Box {
       let entries: Port[] | null = null;
       let prev: Port[] | null = null;
       const breaks: Port[] = [];
+      const returns: Port[] = [];
+      const swb: Port[] = [];
       let any = false;
       for (const it of s.items) {
+        if (it.t === "node" && it.node.dead) continue;
         const b = layItem(it, parent);
         if (!b.any && b.entries.length === 0) continue;
         if (prev) connect(prev, b.entries);
         if (!entries) entries = b.entries;
         prev = b.exits;
-        breaks.push(...b.breaks);
+        breaks.push(...b.breaks); returns.push(...b.returns); swb.push(...b.swb);
         any = true;
       }
-      // A sequence that returns or throws hands nothing on.
-      return { any, entries: entries ?? [], exits: s.ends ? [] : prev ?? [], breaks };
+      // A sequence that returns or throws hands nothing on; one that leaves a helper or a switch hands on to what follows that.
+      if (s.ends && s.soft === "fn") returns.push(...(prev ?? []));
+      if (s.ends && s.soft === "switch") swb.push(...(prev ?? []));
+      return { any, entries: entries ?? [], exits: s.ends ? [] : prev ?? [], breaks, returns, swb };
     }
 
     const startId = `${name}/start`;
@@ -2039,7 +2747,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       const lane = lanes[i]!;
       const id = take(`${lane.parent ?? name}/compensation`);
       addRegion({ ...lane.c, of: lane.of }, id, lane.parent, true);
-      laySeq(lane.body, id);
+      connect(laySeq(lane.body, id).exits, lane.after);
     }
     // Handlers: listed beside the flow; a body that holds steps is its own region.
     const outHandlers: Handler[] = [];
@@ -2060,7 +2768,7 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
           const lane = lanes[i]!;
           const lid = take(`${lane.parent ?? rid}/compensation`);
           addRegion({ ...lane.c, of: lane.of }, lid, lane.parent ?? rid, true);
-          laySeq(lane.body, lid);
+          connect(laySeq(lane.body, lid).exits, lane.after);
         }
         named = name;
         entry.region = rid;
@@ -2074,44 +2782,132 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
   }
 
   // ── Workflows ──
+  //
+  // What Temporal registers is every function the Worker's workflows module exports. From
+  // source alone the analyser cannot know which file that is, so the rule is:
+  //   - a candidate is a function exported by an entry file, directly or through re-exports
+  //     (`export * from`, `export { a as b } from`, `export const b = impl.a`), async or not;
+  //   - never one declared in a file that imports the client, worker, activity or testing
+  //     package and no workflow module: that is code on the other side;
+  //   - it is listed when it holds a step (an activity, child, timer, wait, signal sent,
+  //     continue-as-new, version gate or handler). Decisions and returns alone are not steps;
+  //   - a call that cannot be followed counts only where the file ties the function to
+  //     Temporal (it imports a workflow module, or the function or file is named a workflow);
+  //   - an exported function another workflow calls is a helper when it runs a function it is
+  //     handed, or when nothing else in its file is a workflow of its own.
   const explicit = opts.workflows && opts.workflows.length > 0 ? opts.workflows : null;
-  interface Found { name: string; fn: FnLike; file: FileInfo; wf?: Workflow; steps?: number }
+  interface Found { name: string; ref: FnRef; file: FileInfo; entry: FileInfo; seq: Seq; wf: WfState; real: number; unknown: number; out?: Workflow }
   const found: Found[] = [];
+  const fnOf = (b: Binding | undefined): FnRef | undefined => {
+    if (b?.k === "fn") return b.ref;
+    if (b?.k === "const") { const c = chainOf(b.expr, b.scope); if (c && c.root.t === "fn" && c.segs.length === 0 && c.root.ref.name !== "") return c.root.ref; }
+    return undefined;
+  };
+  function exportNames(file: FileInfo, depth = 0, seen = new Set<FileInfo>()): string[] {
+    if (depth > 12 || seen.has(file)) return [];
+    seen.add(file);
+    const names = [...file.exports.keys()];
+    for (const spec of file.stars) {
+      const target = resolveSpec(spec, file.path);
+      if (!target) { if (isProjectSpec(spec)) diagnostics.push({ severity: "warning", message: `${file.rel} re-exports "${spec}", which could not be read: workflows exported from it are not listed`, file: file.rel }); continue; }
+      for (const n of exportNames(target, depth + 1, seen)) if (n !== "default" && !names.includes(n)) names.push(n);
+    }
+    return names;
+  }
+  const entryFiles: FileInfo[] = [];
   for (const entry of entries) {
     const file = loadFile(entry);
-    if (!file) { diagnostics.push({ severity: "warning", message: `could not read ${relTo(root, entry)}`, file: relTo(root, entry) }); continue; }
-    for (const [exported, ref] of file.exports) {
-      if (!("local" in ref)) continue;
-      const b = file.scope.b.get(ref.local);
-      if (!b || b.k !== "fn") continue;
-      const isAsync = (ts.getModifiers(b.ref.fn as ts.FunctionDeclaration) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
-      const name = exported === "default" ? ref.local : exported;
-      if (explicit ? !explicit.includes(name) : !isAsync) continue;
-      if (found.some((f) => f.fn === b.ref.fn)) continue;
-      found.push({ name, fn: b.ref.fn, file });
+    if (!file) diagnostics.push({ severity: "warning", message: `could not read ${relOf(entry)}`, file: relOf(entry) });
+    else entryFiles.push(file);
+  }
+  const candidates: Array<{ name: string; ref: FnRef; entry: FileInfo }> = [];
+  // Functions under their own names first, then what barrels re-export, so a directory scan names a
+  // function the same way whether or not a barrel sits beside it.
+  for (const direct of [true, false]) {
+    for (const file of entryFiles) {
+      for (const exported of exportNames(file)) {
+        const own = file.exports.get(exported);
+        const ref = fnOf(exportOf(file, exported));
+        if (!ref || ref.fn.asteriskToken) continue;
+        const isDirect = ref.scope.file === file && !!own && "local" in own && file.scope.b.get(own.local)?.k === "fn";
+        if (isDirect !== direct) continue;
+        const name = exported === "default" ? (ref.name || "default") : exported;
+        const twin = candidates.find((c) => c.ref.fn === ref.fn);
+        if (twin) {
+          if (twin.name !== name && !direct) diagnostics.push({ severity: "info", message: `${twin.name} (${ref.scope.file.rel}) is also exported as "${name}" by ${file.rel}; it is listed as "${twin.name}". Pass ${file.rel} alone to list it under the exported name.`, file: file.rel });
+          continue;
+        }
+        if (ref.scope.file.host && !explicit) continue;
+        candidates.push({ name, ref, entry: file });
+      }
     }
   }
-  if (explicit) {
-    found.sort((a, b) => explicit.indexOf(a.name) - explicit.indexOf(b.name));
-    for (const n of explicit) if (!found.some((f) => f.name === n)) diagnostics.push({ severity: "warning", message: `workflow "${n}" is not an exported function of the entry files` });
+  const startedAsChild = new Set<ts.Node>();
+  const tally = (q: Seq, t = { real: 0, unknown: 0 }): { real: number; unknown: number } => {
+    for (const it of q.items) {
+      if (it.t === "node" || it.t === "branch") {
+        if (it.node.dead) continue;
+        if (it.node.kind === "unknown") t.unknown++; else if (it.node.kind !== "decision" && it.node.kind !== "end") t.real++;
+        if (it.t === "branch") for (const a of it.arms) tally(a.seq, t);
+      } else if (it.t === "fork") for (const a of it.arms) tally(a, t);
+      else { tally(it.body, t); if (it.t === "try") tally(it.lane.body, t); }
+    }
+    return t;
+  };
+  for (const c of candidates) {
+    const file = c.ref.scope.file;
+    deferred.clear(); pushed.clear();
+    const wf: WfState = { handlers: [], handlerNodes: new Set(), handlerWrites: new Map(), honest: (file.temporal && !file.mixed) || !!explicit?.includes(c.name) };
+    const ctx: Ctx = { scope: file.scope, inline: new Set([c.ref.fn]), inHelper: false, via: [], depth: 0, wf };
+    if (c.ref.fn.body) prepassHandlers(c.ref.fn.body, { ...ctx, scope: newScope(file.scope) });
+    const seq = bodySeq(c.ref, ctx, false);
+    for (const h of wf.handlers) if (h.body) tally(h.body);
+    const t = tally(seq);
+    found.push({ name: c.name, ref: c.ref, file, entry: c.entry, seq, wf, real: t.real + wf.handlers.length, unknown: t.unknown });
   }
+  // A workflow, or a helper some workflow calls?
+  const top = new Set(found.filter((f) => f.real + f.unknown > 0 && !inlined.has(f.ref.fn)).map((f) => f.file));
+  const isHelper = (f: Found) => inlined.has(f.ref.fn) && !startedAsChild.has(f.ref.fn) && (f.wf.higherOrder || !top.has(f.file));
+  const listed = found.filter((f) => (f.real > 0 || (f.unknown > 0 && f.wf.honest)) && !isHelper(f));
+  // Names: a second workflow of the same name is `name~2`. A test file never takes the bare name from a source file.
+  const isTest = (f: Found) => /(^|\/)(tests?|__tests__|__mocks__|mocks?)\/|\.(test|spec)\.[cm]?[jt]sx?$/.test(f.file.rel);
   const usedNames = new Map<string, number>();
-  for (const f of found) {
+  const finalName = new Map<Found, string>();
+  for (const f of [...listed.filter((x) => !isTest(x)), ...listed.filter(isTest)]) {
     const k = (usedNames.get(f.name) ?? 0) + 1;
     usedNames.set(f.name, k);
-    const name = k === 1 ? f.name : `${f.name}~${k}`;
-    if (k > 1) diagnostics.push({ severity: "warning", message: `two workflows are named "${f.name}"; the one in ${f.file.rel} is listed as "${name}"`, file: f.file.rel });
-    const wf: WfState = { handlers: [], handlerNodes: new Set(), handlerWrites: new Map() };
-    const ctx: Ctx = { scope: f.file.scope, inline: new Set([f.fn]), inHelper: false, via: [], depth: 0, wf };
-    const ref: FnRef = { fn: f.fn, scope: f.file.scope, name: f.name };
-    if (f.fn.body) prepassHandlers(f.fn.body, { ...ctx, scope: newScope(f.file.scope) });
-    const seq = bodySeq(ref, ctx, false);
-    f.wf = emit(name, f.fn, seq, wf.handlers, titleOf(f.fn));
-    f.steps = f.wf.nodes.length - 1 + wf.handlers.length;
+    finalName.set(f, k === 1 ? f.name : `${f.name}~${k}`);
+    if (k > 1) diagnostics.push({ severity: "warning", message: `two workflows are named "${f.name}"; the one in ${f.file.rel} is listed as "${f.name}~${k}"`, file: f.file.rel });
   }
-  // By convention an exported async function is a workflow. One that holds no step (an
-  // activity, a utility) or that another workflow inlined (a helper) is not.
-  const workflows = found.filter((f) => f.wf && (explicit || (f.steps! > 0 && !inlined.has(f.fn)))).map((f) => f.wf!);
+  let chosen = listed;
+  if (explicit) {
+    // A name as the output prints it (`order~2`), or the bare exported name; a named function is listed even with no step.
+    chosen = [];
+    for (const n of explicit) {
+      const hits = listed.filter((f) => finalName.get(f) === n);
+      const byBase = hits.length > 0 ? hits : listed.filter((f) => f.name === n);
+      const any = byBase.length > 0 ? byBase : found.filter((f) => f.name === n).slice(0, 1);
+      if (any.length === 0) diagnostics.push({ severity: "warning", message: `workflow "${n}" is not an exported function of the entry files` });
+      for (const f of any) if (!chosen.includes(f)) { chosen.push(f); if (!finalName.has(f)) finalName.set(f, f.name); }
+    }
+  }
+  for (const f of chosen) f.out = emit(finalName.get(f)!, f.ref.fn, f.seq, f.wf.handlers, titleOf(f.ref.fn));
+  if (!explicit) {
+    // Not silent about what was skipped: functions in workflow modules with nothing to draw.
+    const quiet = new Map<FileInfo, string[]>();
+    for (const f of found) {
+      if (listed.includes(f) || inlined.has(f.ref.fn) || !f.file.temporal || f.file.mixed || f.real + f.unknown > 0) continue;
+      if (!(ts.getModifiers(f.ref.fn as ts.FunctionDeclaration) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) continue;
+      quiet.set(f.file, [...(quiet.get(f.file) ?? []), f.name]);
+    }
+    for (const [file, names] of quiet) {
+      diagnostics.push({ severity: "info", file: file.rel, message: `${file.rel}: ${names.length === 1 ? `${names[0]} is` : `${names.length} exported async functions (${clip(names.join(", "), 120)}) are`} not listed: no activity, child workflow, timer, wait or message was found in ${names.length === 1 ? "it" : "them"}. If the work runs through a wrapper or an SDK plugin, describe it with an adapter rule (docs/adapters.md).` });
+    }
+    if (listed.length === 0 && entryFiles.length > 0 && entryFiles.every((f) => !f.temporal) && candidates.length === 0) {
+      diagnostics.push({ severity: "info", message: `no entry file imports ${TEMPORAL} or exports a function: nothing to read as a workflow. Pass the file the Worker's workflowsPath points at, or the directory that holds it.` });
+    }
+  }
+  const workflows = chosen.map((f) => f.out!);
   return { irVersion: IR_VERSION, generator: GENERATOR, workflows, diagnostics };
 }
 
