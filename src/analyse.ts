@@ -1133,9 +1133,11 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
       if (/\n/.test(raw)) return null;
       raw = raw.replace(/^\/\*\*?|\*\/$/g, "");
     } else raw = raw.replace(/^\/\/+/, "");
-    const s = raw.trim();
+    let s = raw.trim();
     const step = /^@step\s+(.+)$/.exec(s);
     if (step) return step[1]!.trim();
+    // `2) Wait for opens to land (survives restarts).`: the list marker and a closing aside in brackets are not part of the name.
+    s = s.replace(/^(?:\d+[.)]|[-*•]|step\s+\d+\s*[:.)-]?)\s+/i, "").replace(/\s*\([^()]*\)\s*\.?$/, "").trim();
     // A capitalised phrase is written as a title; a lower-case one is a label only when it is a few words.
     if (!s || /[─━]|={3,}/.test(s) || s.length > 60 || (/^[^A-Z]/.test(s) && s.split(/\s+/).length > 6)) return null;
     if (/^(eslint|@ts-|ts-|prettier|TODO|FIXME|HACK|XXX|NOTE\b|NB\b|istanbul|c8|biome|v8|deno-|@|#)/i.test(s)) return null;
@@ -2764,8 +2766,13 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     const body = raw.startsWith("/*")
       ? raw.replace(/^\/\*+/, "").replace(/\*+\/$/, "").split("\n").map((l) => l.replace(/^\s*\*\s?/, "").trim())
       : [raw.replace(/^\/\/+/, "").trim()];
-    const first = body.find((l) => l.length > 0 && !l.startsWith("@"));
-    if (!first || /[─━═]{2,}/.test(first)) return undefined;
+    // The first sentence: the first paragraph's lines joined, so a sentence that wraps is not cut at the line end.
+    const at = body.findIndex((l) => l.length > 0 && !l.startsWith("@"));
+    if (at < 0) return undefined;
+    let stop = body.findIndex((l, k) => k > at && (l.length === 0 || l.startsWith("@")));
+    if (stop < 0) stop = body.length;
+    const first = body.slice(at, stop).join(" ");
+    if (/[─━═]{2,}/.test(first)) return undefined;
     const sentence = first.split(/(?<=[.!?])\s/)[0]!.replace(/[.:;,]+$/, "").trim();
     return sentence ? clip(cap(sentence), 72) : undefined;
   }

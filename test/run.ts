@@ -989,6 +989,10 @@ async function lost(ctx: { deps: { acts: A } }) { await ctx.deps.acts.charge(3);
   check("every field diagram passes the Mermaid lint and the schema", all.workflows.every((w) => lintMermaid(toMermaid(w)).length === 0) && validate(JSON.parse(readFileSync(join(pkg, "schema/ir.schema.json"), "utf8")), JSON.parse(toJSON(all))).length === 0, all.workflows.filter((w) => lintMermaid(toMermaid(w)).length > 0).map((w) => lintMermaid(toMermaid(w))));
   check("the invariant holds for every inline workflow in this file", inlineOrphans.length === 0, inlineOrphans);
   check("no decision in this file has arms that all lead to the same place", inlineIdle.length === 0, inlineIdle);
+  { const lab = (c: string) => steps(one(`// ${c}\nawait charge(1);`))[0]?.label;
+    check("a comment label drops a list marker and a closing aside in brackets", lab("2) Take the payment (survives restarts).") === "Take the payment" && lab("- Take the payment") === "Take the payment" && lab("1. Take the payment") === "Take the payment", [lab("2) Take the payment (survives restarts)."), lab("- Take the payment")]);
+    const t = analyseSource(`${PRELUDE}\n/**\n * Charges the customer and then\n * ships the order. Second sentence here.\n *\n * More.\n */\nexport async function main() { await charge(1); }`).workflows[0]!;
+    check("a workflow title is the first sentence of the doc comment, also when it wraps", t.title === "Charges the customer and then ships the order", t.title); }
   { const plain = one(`await charge(1); if (input.a) { await ship(1); return; } await refund(1);`);
     const ends = plain.nodes.filter((n) => n.kind === "end");
     check("the normal path ends in an End node, as an early return does", ends.length === 2 && plain.edges.some((e) => plain.nodes.find((n) => n.id === e.from)?.name === "refund" && e.to === "main/end#1") && !one(`while (true) { await charge(1); }`).nodes.some((n) => n.kind === "end"), plain.nodes.map((n) => n.id)); }
