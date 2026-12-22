@@ -529,6 +529,13 @@ esac
   const pinned = spawnSync("bash", ["-c", setup!], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", RUNNER_TEMP: join(tmp), WS_MODE: "diff", WS_VERSION: "0.1.0", WS_ACTION_PATH: pkg } });
   check("a version writes a wrapper that runs that version with npx", pinned.status === 0 && readFileSync(join(tmp, "workflow-steps"), "utf8") === '#!/usr/bin/env bash\nexec npx --yes workflow-steps@0.1.0 "$@"\n', pinned.stderr);
   const noOut = spawnSync("bash", ["-c", checkStep!], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", RUNNER_TEMP: runner, WS_PATHS: "src", WS_OUT: "", WS_PROJECT: "", WS_CONFIG: "" } });
+  // The check step for real: diagrams written into the clone, checked, then made stale.
+  const checkEnv = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", RUNNER_TEMP: runner, WS_PATHS: "packages/app/src", WS_OUT: "docs/workflows", WS_PROJECT: "", WS_CONFIG: "" };
+  const wrote = spawnSync(join(runner, "workflow-steps"), ["packages/app/src", "--out", "docs/workflows"], { cwd: work, encoding: "utf8" });
+  const fresh = spawnSync("bash", ["-c", checkStep!], { cwd: work, encoding: "utf8", env: checkEnv });
+  writeFileSync(join(work, "packages/app/src/order.ts"), readFileSync(join(work, "packages/app/src/order.ts"), "utf8").replace("await shipOrder(input.id);", "await shipOrder(input.id);\n  await releaseStock(input.id);"));
+  const stale = spawnSync("bash", ["-c", checkStep!], { cwd: work, encoding: "utf8", env: checkEnv });
+  check("the check step passes on fresh diagrams and fails the job when the code moved on", wrote.status === 0 && fresh.status === 0 && stale.status === 1, [wrote.stderr, fresh.stderr, stale.stderr]);
   check("check without out is an error that says what is missing", noOut.status === 2 && /::error::.*needs the 'out' input/.test(noOut.stdout));
 }
 

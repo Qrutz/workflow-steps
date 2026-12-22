@@ -193,12 +193,14 @@ workflow-steps diff <before.json> <after.json>                      two step gra
 
 `--base` reads the commit's files from git objects (`git ls-tree`, `git cat-file`). Nothing is checked out, no worktree or temporary clone is made, and the working tree and the index are not touched. Helpers in other files are read from the same commit as the workflow that calls them.
 
+- The repository is the one that holds the working directory, not the one a path points into. Run the command from inside the repository. Only when the working directory is in no repository at all is the repository of the first path used.
 - Paths are relative to the working directory. With no path, the whole repository is compared. File names in the output are relative to the top of the repository.
 - A path that exists on one side only is fine: its workflows are new, or removed. A path on neither side is exit 2.
 - A workflow whose file moved is the same workflow. Ids do not hold the file path.
 - `--project` is read from each commit, because aliases belong to the source they resolve. When the file is missing in a commit, that side is analysed without aliases.
 - `--config` is read from the working tree, once, for both sides. The diff then shows what changed in the workflows and not what changed in the adapter rules. A `.js` or `.ts` config is imported, which runs it.
-- Not a git repository, an unknown ref, or git not installed: exit 2 with one sentence. In a shallow clone the sentence says which `git fetch` gets the missing commit.
+- Not a git repository, an unknown ref, or git not installed: exit 2 with one sentence. "Not a git repository" names the directory it looked in. In a shallow clone the sentence says which `git fetch` gets the missing commit.
+- A partial clone (`git clone --filter=blob:none`) holds old commits without their file contents. The command line fetches the contents of the files it reads from the clone's remote, once, with one `git fetch`. This is the only time `diff` reaches the network. If the fetch fails, it exits 2 and says so. The MCP server and `analyseRef` in the library never fetch unless told to (`fetch: true`): they exit with the reason and a `git` command that downloads the commit's files.
 
 ### How steps are paired
 
@@ -206,6 +208,7 @@ Ids count calls (`activity:ship#2`), so one new call of `ship` renumbers every l
 
 What is left unpaired on both sides is paired only when there is exactly one candidate, and reported as moved. It says less when it cannot be sure:
 
+- Old steps wrapped in a new branch pair with the arm they match best, an exact match first. The other arm is what was added.
 - Two candidates for a move: both are reported as removed and added.
 - A step that could have moved, or could have been replaced where it stood: removed and added.
 - A workflow whose name changed and whose steps did not: renamed. If the steps changed too: removed and added.
@@ -235,6 +238,8 @@ moneyTransfer  (src/workflows/money-transfer.ts)
 A step that is added, removed, moved or replaced changes the commands a workflow sends. An execution that started on the old code and is still open can then fail replay with a non-determinism error, unless the change is behind `patched()`.
 
 The note counts those changes per workflow and says how many are behind a gate. A change counts as behind a gate when it is inside the `patched` arm of a version gate, or when old steps moved unchanged into the `original` arm of a gate added in the same change. A changed timer duration or condition is not counted.
+
+One case gets its own sentence. When the old steps sit whole and unchanged in one arm of a new plain branch (`if (flag) { new } else { old }`), an open execution replays the same commands if it takes that arm, and not if it takes the other. The tool cannot know which arm a run takes, so the change is still counted, and the note adds: "keeps the old steps unchanged in one arm of a new branch: an open execution replays the same commands only if it takes that arm."
 
 The note is a count of what the graph shows. It does not know whether any execution is open, and it does not check that the `original` arm matches the old code line for line. `--no-replay-note` turns it off.
 
@@ -291,7 +296,7 @@ One document. Field names are stable within a major version; new optional fields
           "markdown": "Added activity `Notify support` after `Deposit`, inside the block `Compensated on failure`."
         }
       ],
-      "replay": { "affected": 5, "gated": 0, "patches": [] }
+      "replay": { "affected": 5, "gated": 0, "oneArm": 0, "patches": [] }
     }
   ]
 }
@@ -304,7 +309,7 @@ One document. Field names are stable within a major version; new optional fields
 | `summary` | Counts. Unchanged workflows are counted here and not listed. |
 | `workflows[].status` | `changed`, `added`, `removed` or `renamed` (then `renamedFrom` is set). |
 | `workflows[].steps` | Steps after the change, or before it for `removed`. Branches and exits are not counted. |
-| `workflows[].replay` | `affected`: changes that alter the command sequence. `gated`: how many of those are behind a version gate. `patches`: the gates, `{ id, new }`. |
+| `workflows[].replay` | `affected`: changes that alter the command sequence. `gated`: how many of those are behind a version gate. `oneArm`: how many keep the old steps unchanged in one arm of a new branch. `patches`: the gates, `{ id, new }`. |
 | `changes[].type` | `added`, `removed`, `moved`, `replaced`, `changed`, `handler-added`, `handler-removed`. |
 | `changes[].item` | The step or region: `{ id, what, kind, subtype?, label, name? }`. The after side, except for `removed` and `handler-removed`. `id` is the id in that side's step graph. |
 | `changes[].was` | `moved`, `changed`: the same item before. `replaced`: what stood there. |
@@ -314,7 +319,7 @@ One document. Field names are stable within a major version; new optional fields
 | `changes[].contains` | `added`, `removed`: the steps that came or went with a branch, region or handler. |
 | `changes[].fields` | `changed`: `{ field, before, after }` per field of the step graph that differs. |
 | `changes[].cosmetic` | `true` when only a label or summary differs. |
-| `changes[].replay` | `ungated` or `gated`, when the change alters the command sequence. `patch` names the gate. |
+| `changes[].replay` | `ungated`, `gated` or `one-arm`, when the change alters the command sequence. `patch` names the gate. `one-arm`: old steps moved unchanged into one arm of a new branch. |
 | `changes[].text`, `changes[].markdown` | The sentence, plain and as Markdown. |
 
 On failure: `{ "ok": false, "error": "<one sentence>" }`, exit 2.
