@@ -848,6 +848,10 @@ section("field: what real code does");
       const id = (n: string) => w.nodes.find((x) => x.name === n)?.id;
       check(`samples-5 a callback handed over in ${how} is a side frame, not a step before the next one`, !!id("lookUp") && !w.edges.some((e) => e.from === id("lookUp") && e.to === id("save")) && w.edges.some((e) => e.from.endsWith("/start") && e.to === id("save")) && orphans(w).length === 0, toMermaid(w));
     } }
+  { const w = one(`const undo: Array<() => Promise<void>> = []; try { await charge(1); undo.push(() => refund(1)); await ship(1); undo.push(() => notify(1)); await audit(1); } catch (e) {\n// something broke, roll it all back\nawait rollback(undo); throw e; }`, `async function rollback(list: Array<() => Promise<void>>) { if (list.length > 0) { for (const u of list.reverse()) await u(); } }`);
+    const id = (n: string) => w.nodes.find((x) => x.name === n)?.id;
+    check("samples-6 closures run from a list are drawn with no order between them, in a frame that says so", w.regions.some((r) => r.subtype === "registered") && !!id("refund") && !!id("notify") && !w.edges.some((e) => (e.from === id("refund") && e.to === id("notify")) || (e.from === id("notify") && e.to === id("refund"))), toMermaid(w));
+    check("samples-6 a comment on a call does not name a decision inside the helper", !w.nodes.some((n) => n.kind === "decision" && n.labelSource === "comment"), w.nodes.filter((n) => n.kind === "decision").map((n) => n.label)); }
   i = fld("b-65-continue-skips-finally.ts");
   check("b-65 a continue inside a try passes through its finally", edge(wf(i, "tickLoop"), "Skip", "Cleanup") && edge(wf(i, "tickLoop"), "Submit", "Cleanup"), mm(i, "tickLoop"));
   const finRet = one(`await watch(input); await ship(1);`, `async function watch(o: any) { try { while (true) { await charge(1); if (o.done) return; } } finally { await refund(1); } }`);

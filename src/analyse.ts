@@ -1880,14 +1880,18 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
     if (chain?.root.t === "deferred") {
       const seg = chain.segs[0]?.name ?? null;
       const picked = chain.root.list.filter((d) => d.prop === seg);
-      const out: Item[] = [];
+      const each: Item[][] = [];
       for (const d of picked.length > 0 ? picked : chain.root.list) {
         d.used = true;
         for (const x of chain.root.list) if (x.note) x.note.dead = true;
         if (ctx.inline.has(d.fn)) continue;
-        out.push(...bodySeq({ fn: d.fn, scope: d.scope, name: "" }, { ...ctx, inline: new Set([...ctx.inline, d.fn]) }, true).items);
+        const got = bodySeq({ fn: d.fn, scope: d.scope, name: "" }, { ...ctx, inline: new Set([...ctx.inline, d.fn]) }, true).items;
+        if (got.length > 0) each.push(got);
       }
-      return out;
+      if (each.length < 2) return each[0] ?? [];
+      // Several closures were put in the list as the workflow went. Which of them run here, and in what order, depends on
+      // how far it got and how the list is filled and read: no order is drawn between them.
+      return [{ t: "fork", c: { kind: "group", subtype: "registered", label: "Those registered so far", detail: "closures put in a list earlier; only the ones added before this point run, in the order the list gives them, which is not drawn", loc: locOf(anchor), fixedLabel: true }, arms: each.map((items) => ({ items, ends: false })) }];
     }
 
     // Promise.all / allSettled / race / any
@@ -2258,7 +2262,8 @@ export function analyseProject(opts: AnalyseOptions): StepsIR {
             if (x.node.kind === "timer" && /^Wait /.test(x.node.label)) x.node.detail = `${x.node.detail} · ${x.node.label.replace(/^Wait /, "")}`;
             x.node.label = l; x.node.labelSource = "comment";
           }
-          else if (x.t === "branch" && x.node.kind === "decision") { x.node.label = l; x.node.labelSource = "comment"; }
+          // A comment names a decision only when it sits on the `if` or `switch` itself, not on a call whose helper happens to start with one.
+          else if (x.t === "branch" && x.node.kind === "decision" && (ts.isIfStatement(st) || ts.isSwitchStatement(st))) { x.node.label = l; x.node.labelSource = "comment"; }
           else if ((x.t === "group" || x.t === "fork") && !x.c.fixedLabel) x.c.label = l;
         }
       }
