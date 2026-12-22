@@ -11,12 +11,15 @@ export interface Io {
   /** stderr: diagnostics, progress, findings a person reads. */
   err(text: string): void;
   cwd: string;
+  /** May a command reach the network (diff: fetch file contents a partial clone lacks). Absent means no, which is what the MCP server gets. */
+  network?: boolean;
 }
 
 export const processIo = (): Io => ({
   out: (t) => { process.stdout.write(t); },
   err: (t) => { process.stderr.write(t); },
   cwd: process.cwd(),
+  network: true,
 });
 
 /** Exit codes, the same for every command. */

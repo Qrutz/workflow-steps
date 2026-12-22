@@ -53,8 +53,10 @@ export interface Change {
   /**
    * Set when the change alters the sequence of commands the workflow sends.
    * `gated`: it sits behind a `patched()` version gate, named in `patch`.
+   * `one-arm`: the old steps sit unchanged in one arm of a new branch, so a run that takes
+   * that arm sends the same commands as before, and a run that takes another arm does not.
    */
-  replay?: "ungated" | "gated";
+  replay?: "ungated" | "gated" | "one-arm";
   patch?: { id: string; new: boolean };
   /** The change as one sentence. */
   text: string;
@@ -73,7 +75,7 @@ export interface WorkflowDiff {
   /** Most important first: steps added, removed, moved or replaced, then handlers, then changed steps, then labels. */
   changes: Change[];
   /** How many changes alter the command sequence, and how many of those are behind a version gate. */
-  replay: { affected: number; gated: number; patches: Array<{ id: string; new: boolean }> };
+  replay: { affected: number; gated: number; oneArm: number; patches: Array<{ id: string; new: boolean }> };
 }
 
 export interface IRDiff {
@@ -111,6 +113,8 @@ export interface T {
   moved?: boolean;
   /** Moved only in that a `try` or a scope was put around it or taken away: it still runs at the same point. */
   inPlace?: boolean;
+  /** Moved, unchanged and with everything that stood beside it, into one arm of a new branch. */
+  keptInArm?: boolean;
   /** Not paired, and the only thing that changed at this position: what replaced it, or what it replaced. */
   swap?: T;
 }
@@ -265,16 +269,24 @@ function wrapped(gap: Gap, gaps: Gap[]): void {
   const run = (outer: T[], other: T[]) => {
     for (const box of outer) {
       if (box.twin || box.size === 0) continue;
-      // The `original` arm of a version gate is where the old steps go, so it is tried first.
-      const lists = [...box.lists].sort((p, q) => Number(q.arm?.id === "original") - Number(p.arm?.id === "original"));
-      for (const l of lists) {
-        const free = other.filter((t) => !t.twin);
+      // A branch has several arms and the old steps sit in one of them: the arm they match
+      // best, an exact match first. On a tie the `original` arm of a version gate wins,
+      // because that is where old steps go. The other arms are then what is new.
+      const free = other.filter((t) => !t.twin);
+      let best: { l: List; pairs: Array<[T, T]>; score: number } | undefined;
+      for (const l of box.lists) {
         const inner = l.items.filter((t) => !t.twin);
         const pairs = outer === gap.b ? lcs(free, inner, SURE) : lcs(inner, free, SURE);
-        for (const [x, y] of pairs) {
-          link(x, y, box.kind !== "group", gaps);
-          if (sameOrder(box)) { x.inPlace = true; y.inPlace = true; }
-        }
+        const score = pairs.reduce((sum, [x, y]) => sum + weight(x, y), 0) * 2 + Number(l.arm?.id === "original");
+        if (pairs.length > 0 && (!best || score > best.score)) best = { l, pairs, score };
+      }
+      if (!best) continue;
+      // The whole old sequence, untouched, is the whole arm of a new plain branch: a run that takes that arm does what it did before.
+      const whole = box.side === "after" && box.kind === "decision" && best.pairs.length === free.length && best.pairs.length === best.l.items.length && best.pairs.every(([x, y]) => x.hash === y.hash);
+      for (const [x, y] of best.pairs) {
+        link(x, y, box.kind !== "group", gaps);
+        if (sameOrder(box)) { x.inPlace = true; y.inPlace = true; }
+        if (whole) { x.keptInArm = true; y.keptInArm = true; }
       }
     }
   };
@@ -543,7 +555,7 @@ function changesOf(c: Comparison): Draft[] {
       if (t.moved) {
         // Neighbours that moved together, from one place to one place, are one sentence.
         const group = [t];
-        while (entries[i + 1]?.side === "after" && entries[i + 1]!.t.moved && entries[i + 1]!.t.twin!.up === x.up && entries[i + 1]!.t.inPlace === t.inPlace) group.push(entries[++i]!.t);
+        while (entries[i + 1]?.side === "after" && entries[i + 1]!.t.moved && entries[i + 1]!.t.twin!.up === x.up && entries[i + 1]!.t.inPlace === t.inPlace && entries[i + 1]!.t.keptInArm === t.keptInArm) group.push(entries[++i]!.t);
         const from = place(x);
         const to = place(t);
         const here = x.up.twin === t.up;
@@ -556,7 +568,7 @@ function changesOf(c: Comparison): Draft[] {
         const subject = group.length === 1 ? named(t) : `${count(group.length, "step")} (${listed(group.map(ref))})`;
         out.push({
           rank: 0, type: "moved", item: ref(t), was: ref(x), ...(group.length > 1 ? { also: group.slice(1).map(ref) } : {}), where: to, from,
-          ...(!sends ? {} : gated ? { replay: "gated" as const, patch: { id: g!.id, new: g!.new } } : { replay: "ungated" as const }),
+          ...(!sends ? {} : gated ? { replay: "gated" as const, patch: { id: g!.id, new: g!.new } } : group.every((m) => m.keptInArm) ? { replay: "one-arm" as const } : { replay: "ungated" as const }),
           text: `Moved ${subject}: now ${where(to, !here)} (${group.length === 1 ? "was" : "were"} ${where(from, !here)}).`,
         });
         for (const m of group) inner(m.twin!, m);
@@ -619,7 +631,7 @@ export function diffIR(before: StepsIR, after: StepsIR): IRDiff {
   const now = new Map(after.workflows.map((w) => [key(w), w]));
   const gone = before.workflows.filter((w) => !now.has(key(w)));
   const fresh = after.workflows.filter((w) => !old.has(key(w)));
-  const none = { affected: 0, gated: 0, patches: [] };
+  const none = { affected: 0, gated: 0, oneArm: 0, patches: [] };
 
   for (const b of after.workflows) {
     const a = old.get(key(b));
@@ -634,7 +646,7 @@ export function diffIR(before: StepsIR, after: StepsIR): IRDiff {
     summary.changed++;
     workflows.push({
       name: b.name, status: "changed", file: { before: a.loc.file, after: b.loc.file }, steps: steps(b), changes,
-      replay: { affected: affected.length, gated: affected.filter((c) => c.replay === "gated").length, patches: [...patches.values()] },
+      replay: { affected: affected.length, gated: affected.filter((c) => c.replay === "gated").length, oneArm: affected.filter((c) => c.replay === "one-arm").length, patches: [...patches.values()] },
     });
   }
   // A workflow that only changed its name: the same steps, and no second candidate on either side.
@@ -693,12 +705,15 @@ export function replayNote(w: WorkflowDiff, format: "text" | "markdown" = "text"
   const out = (s: string) => (format === "markdown" ? markdownOf(s) : s.replace(/[\u0001\u0002]/g, ""));
   if (w.status === "renamed") return out(`Executions started as ${q(w.renamedFrom ?? "")} need a worker that still registers that name.`);
   const { affected, gated, patches } = w.replay;
+  const oneArm = w.replay.oneArm ?? 0;
+  // Old steps kept whole in one arm of a new branch: true for runs that take that arm, and only those.
+  const kept = oneArm === 0 ? "" : ` ${oneArm === affected ? (affected === 1 ? "It keeps" : "They keep") : `${oneArm} of them ${oneArm === 1 ? "keeps" : "keep"}`} the old steps unchanged in one arm of a new branch: an open execution replays the same commands only if it takes that arm.`;
   if (affected === 0) return "";
   const names = patches.map((p) => q(`patched(${JSON.stringify(p.id)})`)).join(", ");
   const fresh = patches.length > 0 && patches.every((p) => p.new) ? ", added in this change" : "";
   if (gated === affected) return out(`${affected === 1 ? "The step change is" : affected === 2 ? "Both step changes are" : `All ${affected} step changes are`} behind ${names}${fresh}.`);
   const alters = `${affected === 1 ? "1 step change alters" : `${affected} step changes alter`} the commands this workflow sends.`;
-  return out(gated > 0 ? `${alters} ${gated} of them ${gated === 1 ? "is" : "are"} behind ${names}${fresh}.` : `${alters} ${affected === 1 ? "It is not" : "None is"} behind ${q("patched()")}.`);
+  return out(`${gated > 0 ? `${alters} ${gated} of them ${gated === 1 ? "is" : "are"} behind ${names}${fresh}.` : `${alters} ${affected === 1 ? "It is not" : "None is"} behind ${q("patched()")}.`}${kept}`);
 }
 
 /** Printed once under the workflows, when a change is not behind a gate. It does not know which executions exist, so it says "can". */

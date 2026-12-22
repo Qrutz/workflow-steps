@@ -44,6 +44,12 @@ function lintDiffMermaid(text: string): string[] {
     kept.push(l);
   }
   for (const m of text.matchAll(/:::(\w+)/g)) if (!new RegExp(`classDef ${m[1]} `).test(text)) errors.push(`class without a classDef: ${m[1]}`);
+  // The legend names every status in the picture, and none that is not there.
+  const colour: Record<string, string> = { added: "#1a7f37", removed: "#cf222e", changed: "#9a6700", moved: "#0969da" };
+  for (const [status, stroke] of Object.entries(colour)) {
+    const inUse = new RegExp(`\\S:::${status}\\b`).test(text.replace(/key_\w+\[[^\n]*/g, "")) || new RegExp(`^ *style \\w+ stroke:${stroke}`, "m").test(text);
+    if (inUse !== text.includes(`key_${status}[`)) errors.push(`legend and picture disagree about "${status}"`);
+  }
   return [...errors, ...lintMermaid(kept.join("\n"))];
 }
 
@@ -71,6 +77,20 @@ section("diff: one sentence per change");
   const unbranch = says(`await charge(1); if (input.gift) { await ship(1); } await notify(1);`, base);
   check("a step that moved out of a branch", same(unbranch, ['Removed branch "Gift set?" (was after "Charge").', 'Moved activity "Ship": now after "Charge" (was first inside the "yes" arm of the removed branch "Gift set?").']), unbranch);
 
+  const looped = `await charge(1); for (const l of input.lines) { await ship(l); } await notify(1);`;
+  for (const [title, changed, arm] of [
+    ["the new arm holds a variant of the old loop", `await charge(1); if (input.ab) { for (const l of input.lines) { await ship(l); await audit(l); } } else { for (const l of input.lines) { await ship(l); } } await notify(1);`, "no"],
+    ["the old loop is the yes arm", `await charge(1); if (input.ab) { for (const l of input.lines) { await ship(l); } } else { await audit(1); } await notify(1);`, "yes"],
+  ] as const) {
+    const d = diff(looped, changed);
+    const c = d.workflows[0]!.changes;
+    const picture = toDiffMermaid(ir(looped).workflows[0]!, ir(changed).workflows[0]!);
+    check(`old steps kept whole in one arm of a new branch pair with that arm (${title})`, c.length === 2 && c[0]!.type === "added" && c[1]!.text === `Moved loop "For each line": now first inside the "${arm}" arm of the new branch "Ab set?" (was after "Charge").` && c[1]!.replay === "one-arm", c.map((x) => [x.text, x.replay]));
+    check(`and the kept arm is not drawn as added: only the other arm is (${title})`, /subgraph r\d+\["#gt; For each line"\]\n\s+n\d+\["Ship"\]\n/.test(picture) && (picture.match(/:::added/g) ?? []).length === (title.startsWith("the new arm") ? 4 : 3) && lintDiffMermaid(picture).length === 0, picture);
+    check(`and the replay note says what holds, not more (${title})`, d.workflows[0]!.replay.affected === 2 && d.workflows[0]!.replay.oneArm === 1 && formatDiff(d).includes("Replay: 2 step changes alter the commands this workflow sends. None is behind patched(). 1 of them keeps the old steps unchanged in one arm of a new branch: an open execution replays the same commands only if it takes that arm."), formatDiff(d));
+  }
+  const partly = changes(looped, `await charge(1); if (input.ab) { await audit(1); } else { for (const l of input.lines) { await ship(l); } await refund(1); } await notify(1);`);
+  check("an arm that holds more than the old steps is not called unchanged", partly.find((x) => x.type === "moved")?.replay === "ungated", partly.map((x) => [x.text, x.replay]));
   const loop = says(base, `await charge(1); for (const l of input.lines) { await ship(l); } await notify(1);`);
   check("a step that moved into a loop", same(loop, ['Added loop "For each line" after "Charge".', 'Moved activity "Ship": now first inside the new loop "For each line" (was after "Charge").']), loop);
 
@@ -219,11 +239,11 @@ section("diff: the comment size cap");
 // ─── The command, and git ────────────────────────────────────────────────────────
 
 /** Run the command in-process, the way the MCP server does. */
-async function cli(args: string[], cwd: string): Promise<{ code: number; out: string; err: string }> {
+async function cli(args: string[], cwd: string, network = false): Promise<{ code: number; out: string; err: string }> {
   let out = "";
   let err = "";
   try {
-    const code = await runDiff(args, { out: (t) => { out += t; }, err: (t) => { err += t; }, cwd });
+    const code = await runDiff(args, { out: (t) => { out += t; }, err: (t) => { err += t; }, cwd, ...(network ? { network: true } : {}) });
     return { code, out, err };
   } catch (e) {
     return { code: e instanceof UsageError ? 2 : 99, out, err: e instanceof Error ? e.message : String(e) };
@@ -310,6 +330,8 @@ const repo = join(tmp, "repo");
   git(repo, "checkout", "-q", "--", ".");
 
   const md = await cli(["--base", "main", "--head", "feature", "packages/app/src", "--format", "markdown"], repo);
+  const byHash = await cli(["--base", base.slice(0, 7), "--head", "feature", "packages/app/src", "--format", "markdown"], repo);
+  check("a ref that is already the commit hash is printed once", byHash.out.includes(`Compared \`${base.slice(0, 7)}\` with \`feature\` (`), byHash.out.slice(0, 200));
   check("the Markdown says which commits were compared", new RegExp(`Compared \`main\` \\(\`${base.slice(0, 7)}\`\\) with \`feature\` \\(\`[0-9a-f]{7}\`\\)\\.`).test(md.out), md.out.slice(0, 300));
 
   // A file that is new, a file that is gone, a file that moved.
@@ -364,7 +386,12 @@ section("diff: git errors are exit 2 with a sentence");
   mkdirSync(none);
   // A parent of the temp directory must not be a repository, or git would find it.
   const outside = await cli(["--base", "main", "."], none);
-  check("not a git repository", outside.code === 2 && /^not a git repository: .*not-a-repo\. --base and --head read commits; to compare two directories use --before and --after\.$/.test(outside.err), outside);
+  check("not a git repository", outside.code === 2 && /^not a git repository: .*not-a-repo\. --base and --head read commits from the repository that holds this directory; to compare two directories outside git use --before and --after\.$/.test(outside.err), outside);
+  const fromOutside = await cli(["--base", "main", "--head", "feature", join(repo, "packages/app/src"), "--no-replay-note"], none);
+  const inside = await cli(["--base", "main", "--head", "feature", "packages/app/src", "--no-replay-note"], repo);
+  check("outside a repository, the repository that holds the first path is used", fromOutside.code === 0 && fromOutside.out === inside.out && /Added activity "Check fraud"/.test(inside.out), fromOutside);
+  const neither = await cli(["--base", "main", join(tmp, "nowhere/src")], none);
+  check("and when that path is in no repository either, the error names both directories", neither.code === 2 && /^not a git repository: .*not-a-repo, and .* \(from the first path\) is not inside one either\./.test(neither.err), neither);
   const unknown = await cli(["--base", "no-such-branch", "."], repo);
   check("an unknown ref", unknown.code === 2 && unknown.err === 'unknown git ref "no-such-branch": it does not name a commit in this repository.', unknown);
   const dash = await cli(["--base=--output=/tmp/x", "."], repo);
@@ -386,6 +413,39 @@ section("diff: git errors are exit 2 with a sentence");
   check("after that fetch the diff runs", fetched.code === 0 && /Added activity "Check fraud"/.test(fetched.out), fetched);
   const noAncestor = await cli(["--base", mainSha, "--merge-base", "packages/app/src"], shallow);
   check("--merge-base in a shallow clone says to fetch the history", noAncestor.code === 2 && /git fetch --unshallow/.test(noAncestor.err), noAncestor);
+}
+
+section("diff: a partial clone, where old file contents are not downloaded");
+{
+  // The source must agree to filtered fetches and to fetches by object id. Set on the temp repository only.
+  git(repo, "config", "uploadpack.allowFilter", "true");
+  git(repo, "config", "uploadpack.allowAnySHA1InWant", "true");
+  const clone = (name: string) => { git(tmp, "clone", "-q", "--filter=blob:none", "--branch", "feature", `file://${repo}`, join(tmp, name)); return join(tmp, name); };
+  const args = ["--base", "origin/main", "packages/app/src", "--no-replay-note"];
+  const want = (await cli(["--base", "main", "--head", "feature", "packages/app/src", "--no-replay-note"], repo)).out;
+
+  const partial = clone("partial");
+  const missingBefore = git(partial, "rev-list", "--objects", "--missing=print", "origin/main").split("\n").filter((l) => l.startsWith("?")).length;
+  const offline = await cli(args, partial);
+  check("it is one: the base commit's files are not there", missingBefore > 0, missingBefore);
+  check("without leave to fetch (the MCP server, the library default): exit 2, why, and the command to run", offline.code === 2 && /^cannot read the contents of (\d+ files \(packages\/app\/src\/\S+ and others\)|packages\/app\/src\/\S+) at origin\/main: this is a partial clone \(made with --filter\), so old file contents stay on the remote "origin" until they are asked for, and fetching is turned off here\. Download them first, then run this again: git -C ".+\/partial" archive --format=tar --output=\/dev\/null [0-9a-f]{40}$/.test(offline.err), offline);
+  const told = /run this again: (git -C "(.+)" (archive .+))$/.exec(offline.err);
+  const followed = spawnSync("git", ["-C", told?.[2] ?? "", ...(told?.[3] ?? "").split(" ")], { encoding: "utf8" });
+  check("the command it prints works, and then the diff runs without fetching", followed.status === 0 && (await cli(args, partial)).out === want, [followed.stderr, (await cli(args, partial)).err]);
+
+  const partial2 = clone("partial2");
+  const online = await cli(args, partial2, true);
+  check("the command line may fetch: the same diff as in a full clone", online.code === 0 && online.out === want && want.length > 0, online);
+  const left = git(partial2, "rev-list", "--objects", "--missing=print", "origin/main").split("\n").filter((l) => l.startsWith("?")).length;
+  check("it fetched only the files it read, in one go, and changed nothing else", left > 0 && left < missingBefore && git(partial2, "status", "--porcelain") === "" && git(partial2, "rev-parse", "--is-shallow-repository") === "false", [left, missingBefore]);
+
+  const real = spawnSync(process.execPath, [...process.execArgv, join(pkg, "src/cli.ts"), "diff", ...args], { cwd: clone("partial4"), encoding: "utf8" });
+  check("the real command, as a person runs it, fetches and prints the diff", real.status === 0 && real.stdout === want, real.stderr);
+
+  const partial3 = clone("partial3");
+  git(partial3, "remote", "set-url", "origin", `file://${join(tmp, "gone")}`);
+  const unreachable = await cli(args, partial3, true);
+  check("a remote that cannot be reached: exit 2 with the reason", unreachable.code === 2 && /this is a partial clone .* and fetching them failed \(.+\)\. Check that "origin" can be reached, then run this again\.$/.test(unreachable.err), unreachable);
 }
 
 // ─── The GitHub Action ───────────────────────────────────────────────────────────
