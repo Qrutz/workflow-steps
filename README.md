@@ -6,7 +6,7 @@
 It is static analysis. There is no execution, no worker, no mocks, and nothing to change in your code.
 Source in, a Mermaid diagram and a JSON step graph out.
 
-<img align="right" width="400" src="docs/assets/money-transfer.png" alt="Temporal workflow diagram of a money transfer: check fraud, wait for a review with a timeout, withdraw, deposit and settle inside a block that is compensated on failure">
+<img align="right" width="360" src="docs/assets/money-transfer.png" alt="Temporal workflow diagram of a money transfer: check fraud, wait for a review with a timeout, withdraw, deposit and settle inside a block that is compensated on failure">
 
 ```sh
 npx workflow-steps src/workflows
@@ -24,7 +24,7 @@ export async function moneyTransfer(t: Transfer) {
   if (t.amount > 10_000 || fraud.risk === "high") {
     await notifySupport(`Review transfer ${t.id}`);
     const ok = await condition(() => !!review, "2 hours");
-    if (!ok) throw ApplicationFailure.nonRetryable("No review");
+    if (!ok) throw new ApplicationFailure("No review");
     if (!review!.approved) return "rejected";
   }
 
@@ -45,14 +45,12 @@ export async function moneyTransfer(t: Transfer) {
 
 becomes the picture on the right. The tool printed [this Mermaid](docs/assets/money-transfer.mmd), and Mermaid drew it.
 
-- The picture shows every branch, including the ones a run would not take.
-- `condition` with a timeout is one step with two ways out.
+- Every branch is there, including the ones a run would not take. `condition` with a timeout is one step with two ways out.
 - The `try` is a frame. Its `catch` is the compensation below it.
 - `settle` lives in another file. Its three activities are drawn as a group.
-- A comment above a call, or after it, names the step.
-- Variables, string building and logging are not drawn.
+- A comment above a call, or after it, names the step. Variables and logging are not drawn.
 
-It works on plain Temporal code. Wrapper helpers of your own can hide steps from it: read [what it does not handle](#what-it-does-not-handle) before you trust a diagram.
+What it cannot follow it draws as an `unknown` step with a reason. It does not guess. The limits are listed under [what it does not handle](#what-it-does-not-handle).
 
 <!-- FIELD-TEST-NUMBERS: one line with the field-test result goes here, linking to [docs/field-test.md](docs/field-test.md) -->
 
@@ -65,7 +63,7 @@ npm i -D workflow-steps
 npx workflow-steps src/workflows
 ```
 
-Node 20 or later. Give it files or directories, a repository root is fine. Every exported `async` function that holds at least one Temporal step is drawn as a workflow. `--workflow <name>` picks one.
+Node 20 or later. Give it files or directories. A repository root is fine: client, worker, activity and test files are left out, and barrel files are followed. Every exported function that holds at least one Temporal step is a workflow. `--workflow <name>` picks one. The exact rule: [docs/detection.md](docs/detection.md).
 
 ## 1. Draw a Temporal workflow as a flowchart
 
@@ -104,10 +102,10 @@ The HTML page is the way to get SVG with no extra install. It loads Mermaid from
 
 The JSON is the step graph that every other output is made from. Ids are stable: adding a log line or moving code changes none of them.
 
-<!-- generated: workflow-steps src/workflows --json | in=main head=18 -->
+<!-- generated: workflow-steps src/workflows --json | in=main head=10 -->
 ```json
 {
-  "irVersion": "1.0",
+  "irVersion": "1.1",
   "generator": {
     "name": "workflow-steps",
     "version": "0.1.0"
@@ -116,14 +114,6 @@ The JSON is the step graph that every other output is made from. Ids are stable:
     {
       "name": "moneyTransfer",
       "title": "Move money between two accounts",
-      "loc": {
-        "file": "src/workflows/money-transfer.ts",
-        "line": 15,
-        "endLine": 38
-      },
-      "body": [
-        "moneyTransfer/start",
-        "moneyTransfer/activity:checkFraud#1",
 ...
 ```
 <!-- /generated -->
@@ -148,7 +138,7 @@ stale  docs/workflows/moneyTransfer.mmd: changed
 ```
 <!-- /generated -->
 
-As a GitHub Action:
+Add `--strict` to also fail when a workflow has steps the analyser could not resolve. As a GitHub Action:
 
 ```yaml
 - uses: actions/checkout@v4
@@ -159,11 +149,9 @@ As a GitHub Action:
     out: docs/workflows
 ```
 
-Add `--strict` to also fail when a workflow has steps the analyser could not resolve.
-
 ## 3. Review a workflow change: a workflow diff in a pull request
 
-<img align="right" width="400" src="docs/assets/money-transfer-diff.png" alt="Workflow diff as a picture: an added branch and step in green, a changed wait in yellow, a removed activity in red with a dashed border">
+<img align="right" width="360" src="docs/assets/money-transfer-diff.png" alt="Workflow diff as a picture: an added branch and step in green, a changed wait in yellow, a removed activity in red with a dashed border">
 
 `diff` says what changed in each workflow between two commits, in words and as a picture. It reads both sides from git. Nothing is checked out.
 
@@ -209,8 +197,6 @@ jobs:
 <!-- RECHECK: the action has been tested locally against a fake GitHub API and has not yet run on GitHub. Remove this sentence after the first real run. -->
 The action has been tested locally and has not yet run on GitHub. Details, forks, permissions and other CI systems: [docs/ci.md](docs/ci.md). Ready files: [examples/github](examples/github).
 
-The diff compares steps. It does not see arguments, retry options or a change inside an activity.
-
 <br clear="right">
 
 ## For coding agents
@@ -227,22 +213,25 @@ If a user asks "what does this workflow do", "visualize a Temporal workflow" or 
 
 | In the code | In the diagram |
 |---|---|
-| `proxyActivities` / `proxyLocalActivities`, destructured, renamed or used as `acts.charge()` | activity |
+| `proxyActivities` / `proxyLocalActivities`, destructured, renamed, used as `acts.charge()`, passed to a helper or made by a factory | activity |
 | `fn.executeWithOptions({ summary }, [args])` | activity, labelled by the summary |
 | `executeChild`, `startChild`, `handle.result()` | child workflow, and a wait for its result |
+| Nexus `executeOperation`, `startOperation` | activity with subtype `nexus` |
 | `getExternalWorkflowHandle(id).signal / .cancel` | signal to another workflow |
-| `sleep` | timer |
+| `sleep`, `setTimeout` | timer |
 | `condition(fn)`, `condition(fn, timeout)`, `await trigger` | wait. With a timeout: two ways out, received and timed out |
 | `defineSignal / defineUpdate / defineQuery` with `setHandler` | a "Messages" box beside the flow. A handler that runs steps gets its own frame |
 | `continueAsNew` | "Continue as new", with an edge back to the start |
-| `Promise.all / allSettled`, `Promise.race / any`, written inline | "In parallel" and "First to finish" frames |
+| `Promise.all / allSettled`, `Promise.race / any`, inline or over promises held in variables | "In parallel" and "First to finish" frames |
 | `CancellationScope.nonCancellable / cancellable / withTimeout` | scope frame |
-| `try { steps } catch { steps }` | a frame and its compensation |
+| `try { steps } catch { steps }`, `.catch(...)`, a list of compensations | a frame and its compensation |
+| `finally` | a frame "Always, also on failure" |
 | `patched(id)`, `deprecatePatch(id)` | version gate with patched and original arms |
-| `if`, `switch`, ternary | decision, only when an arm holds a step or ends the run |
+| `if`, `switch`, ternary, `a && await b()`, `x ?? await y()` | decision, only when an arm holds a step or ends the run |
 | `for`, `while`, `.map`, `.forEach` with steps inside | loop frame, never unrolled |
-| a helper function that holds steps, in this file or another | inlined where it is called, as a group |
-| `acts[name]()`, a helper in a file that cannot be read | `unknown`, drawn with a dashed border and a `?`, with a reason and a source location |
+| a helper that holds steps, in this file or another, also a class or object method that can be resolved | inlined where it is called, as a group |
+| a callback handed to a helper: `retry(() => charge())` | followed. The step is drawn inside the helper's own steps |
+| `acts[name]()`, an awaited call into a package, a helper that cannot be read | `unknown`: a dashed box with a `?`, a reason and a source location |
 
 A box is a step. Arithmetic, logging and `if (x) throw` are not drawn. A decision is drawn only where it changes which steps run.
 
@@ -263,49 +252,41 @@ console.log(toMermaid(ir.workflows[0]));
 ```
 
 - ESM only. `import` works on Node 20 and later. `require("workflow-steps")` works on Node 20.19 and later and on 22.12 and later. On older Node, use `await import("workflow-steps")` from CommonJS.
-- It parses with the TypeScript compiler API and depends on `typescript` `>=5.0.0 <7`. A project on TypeScript 7 still works: the package manager installs a second copy for this tool.
-- Tested from the packed tarball with npm and pnpm on Node 20 and 22. More in [docs/install-notes.md](docs/install-notes.md).
+- It parses with the TypeScript compiler API and depends on `typescript` `>=5.0.0 <7`. A project on TypeScript 7 still works: the package manager installs a second copy for this tool. Tested from the packed tarball with npm and pnpm on Node 20 and 22: [docs/install-notes.md](docs/install-notes.md).
 - `overlay(ir, history)` maps the event history of one real run onto the step graph, and reports the events it cannot place instead of guessing. See [docs/overlay.md](docs/overlay.md).
 
 ## What it does not handle
 
 By design:
 
-- It does not run workflow code and does not mock activities. It cannot tell you which branch a real run took.
-- TypeScript only. Workflows written with other Temporal SDKs are not read. In a directory, `.js` files are skipped.
-- It does not use the type checker. A step reached only through a class method, an object method or a dynamic `import()` is not followed.
-- It does not see arguments, retry policies, timeouts of activities, or anything inside an activity.
-- Nexus operations and `setTimeout` are not drawn.
-- Workflows that do their work through an agent or AI SDK plugin need an adapter config. Without one they are not drawn.
-- It does not lay out or render. Mermaid does that. `--format html` loads Mermaid in your browser.
+- It does not run workflow code and does not mock activities. It cannot tell you which branch a real run took. It does not render: Mermaid does.
+- TypeScript and JavaScript only. Workflows written with other Temporal SDKs are not read.
+- It does not use the type checker. It follows calls by reading imports and declarations. A call it cannot follow becomes an `unknown` step. It is not dropped.
+- It does not see arguments, retry policies, activity timeouts, or anything inside an activity.
 
-Known gaps on real code. In a field test on public repositories, these patterns gave a wrong or incomplete diagram, usually with no warning. They are being fixed, and this list will be updated.
+Not handled yet:
 
-<!-- RECHECK: every item below is on the analyser fix list. Remove or reword each one after the fix lands and the field test is run again. -->
-- <!-- RECHECK --> Steps inside a callback passed to a helper are dropped: `withRetry(() => charge())`, lock and concurrency wrappers, `tool({ execute })`. The helper's own steps are drawn and the wrapped one is missing.
-- <!-- RECHECK --> Activities handed to a helper as a parameter, or created by a factory function, are dropped.
-- <!-- RECHECK --> A `return` inside an inlined helper or a `.map` callback is drawn as the end of the whole workflow. A `break` can leave the step after the loop with no edge into it.
-- <!-- RECHECK --> `try / finally` is drawn as a plain sequence. A `catch` that recovers and continues can be drawn as a dead end.
-- <!-- RECHECK --> Promises started first and joined later (`const p = act(); ... await Promise.all([p, q])`) are drawn as a sequence, not as parallel.
-- <!-- RECHECK --> A step behind `&&`, `||` or `??`, or a helper awaited inside an `if` condition, can be drawn as unconditional or missed.
-- <!-- RECHECK --> `condition(allHandlersFinished)` written without an arrow function is dropped.
-- <!-- RECHECK --> Workflow detection: a file that only re-exports workflows (the usual `workflowsPath` barrel) finds nothing, so point the tool at the directory. Client code that starts a workflow, and other exported async functions next to the workflows, can be listed as workflows.
-- <!-- RECHECK --> Labels: any one-line comment above a step becomes its label, also a developer note. `//` inside a string argument (a URL) is read as a comment.
+- A third-party layer that runs the steps for you (an AI SDK plugin, an agent framework) is an `unknown` step until you describe it in an [adapter config](docs/adapters.md). When all the work of a workflow goes through such a layer, the workflow may not be listed, and a message says so.
+- `scope.run(...)` without `await`, and a loop that starts steps and never joins them, are drawn as steps in sequence. They run in the background.
+- `continue` or `break` inside a `try` that has a `finally` is not drawn through the `finally` frame.
+- Workflows exported with CommonJS `module.exports` are not found.
+- Helper calls nested more than 8 deep become `unknown` steps (`maxDepth` in the config).
+- Labels from comments are a heuristic. A developer note above a call can become the step's label. Give the call a `summary`, or write `// @step Charge the card`.
+- The diff compares steps. A change in arguments or inside an activity is not a difference.
 
-When no workflow is found, the exit code is 0 unless `--check` or `--strict` is given. `--strict` only catches what the analyser knows it missed: a step that was dropped silently does not fail it.
+When no workflow is found, the exit code is 0 unless `--check` or `--strict` is given. `--strict` fails on `unknown` steps. It cannot fail on a step the analyser did not see at all.
 
+<!-- RECHECK: the "not handled yet" list is from the analyser state at tag field-after. Update it from docs/field-test.md when the re-test is in. -->
 If a diagram is wrong, an issue with the smallest workflow that shows it is the most useful report.
 
 ## Other ways to see a Temporal workflow
-
-Each of these answers a different question.
 
 - **Temporal Web UI.** Its timeline and event history show what one execution did, after it ran, with real inputs, durations and failures. It does not show the branches that run did not take. `workflow-steps` shows the shape of the code before anything runs, and knows nothing about any run.
 - **Running the workflow with mocked activities.** [Temporalio.Graphs](https://github.com/oleg-shilo/Temporalio.Graphs) for .NET and its TypeScript port [temporalio-graphs](https://github.com/mavdi/temporalio-graphs) run the workflow with an interceptor, try the combinations of the decisions you mark, and write Mermaid. That follows any code the runtime can run, wrappers included. It needs the decisions to be marked in the workflow code.
 - **Drawing from event history.** [temporal-diagram-generator](https://github.com/jonymusky/temporal-diagram-generator) turns the history of a run into a Mermaid sequence diagram. [temporal-flow-web](https://github.com/itaisoudry/temporal-flow-web) shows running executions as an interactive graph.
 - **A DSL or visual builder.** When the diagram is the source, it is exact by construction. Authorship moves out of plain code.
 
-`workflow-steps` reads the program as written and needs no changes to it. The price is that some things cannot be known statically. Those are drawn as `unknown`, or listed above as gaps.
+`workflow-steps` reads the program as written and needs no changes to it. The price is that some things cannot be known statically. Those are drawn as `unknown`, or listed above.
 
 ## Notice
 
