@@ -2,7 +2,7 @@
   "name": "workflow-steps",
   "version": "0.1.0",
   "mcpName": "io.github.OWNER/workflow-steps",
-  "description": "Static step diagrams for Temporal TypeScript workflows: source code in, a JSON step graph and Mermaid out. No execution, no mocks.",
+  "description": "Draws each Temporal workflow as a step diagram by static analysis of its TypeScript code: Mermaid or JSON out, a check for stale diagrams in CI, and a diff between commits.",
   "license": "Apache-2.0",
   "author": "Rhetra",
   "repository": {
@@ -27,7 +27,12 @@
     "durable-execution",
     "cli",
     "ci",
-    "mcp"
+    "mcp",
+    "temporal-workflow",
+    "workflow-diagram",
+    "github-action",
+    "mcp-server",
+    "pull-request"
   ],
   "type": "module",
   "sideEffects": false,
